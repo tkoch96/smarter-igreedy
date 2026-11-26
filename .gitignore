@@ -20,3 +20,7 @@ tests/error_over_measurements_additive_fiber.pdf
 logs/
 
 internet_gmaps/traceroutes/data/
+internet_gmaps/vm_campaign/data/
+internet_gmaps/vm_campaign/results/
+internet_gmaps/vm_campaign/run*/
+internet_gmaps/vm_campaign/vms*.txt
