@@ -1,3 +1,11 @@
+# ============================================================================
+# EXPERIMENT & ANALYSIS POLICY (2026-07-17): every experiment runs through
+# assess_geolocators.py — arms differ ONLY via the self.geolocators list
+# (plus CLI settings when genuinely new); every post-hoc analysis runs
+# through `assess_geolocators.py --report ...` (geoloc_analysis.py).
+# Do NOT write standalone drivers or one-off analysis scripts: duplicated
+# loaders/metrics branch and drift outside unit-test coverage.
+# ============================================================================
 import sys, os, pickle
 import numpy as np
 sys.path.insert(0, os.path.expanduser('~/Documents/smarter-igreedy'))

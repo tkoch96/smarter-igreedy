@@ -1,3 +1,11 @@
+# ============================================================================
+# EXPERIMENT & ANALYSIS POLICY (2026-07-17): every experiment runs through
+# assess_geolocators.py — arms differ ONLY via the self.geolocators list
+# (plus CLI settings when genuinely new); every post-hoc analysis runs
+# through `assess_geolocators.py --report ...` (geoloc_analysis.py).
+# Do NOT write standalone drivers or one-off analysis scripts: duplicated
+# loaders/metrics branch and drift outside unit-test coverage.
+# ============================================================================
 import copy, tqdm
 from typing import Any, Optional
 
@@ -43,6 +51,10 @@ class Perfect_Geolocator:
 					if dst not in dst_to_src_rtts:
 						dst_to_src_rtts[dst] = []
 					dst_to_src_rtts[dst].append((src, min(rtts)))
+
+		if self.converter_mode == 'nearest_neighbor':
+			self._order_nn_perfect(dst_to_src_rtts, address_to_loc)
+			return
 
 		ranked_dst_to_srcs: dict[str, list[tuple[str, float]]] = {}
 
@@ -98,6 +110,56 @@ class Perfect_Geolocator:
 			for dst, srcs in ranked_dst_to_srcs.items():
 				if rank < len(srcs):
 					self.measurement_order.append((srcs[rank][0], dst))
+
+	def _order_nn_perfect(self, dst_to_src_rtts, address_to_loc) -> None:
+		"""EXACT perfect play against the nearest-neighbor scorer.
+
+		NN estimates a target at the location of its lowest-RTT measured
+		VP, so for one target the set of reachable estimates is exactly
+		{loc(v) : v measured last-lowest}; pinging ONLY the geographically
+		closest VP v* achieves the per-target floor min_v dist(v, target),
+		and no further ping can improve it (nothing is closer) while any
+		lower-RTT farther ping strictly worsens it (it overrides the
+		estimate).  Greedy = optimal here, per target and hence globally.
+
+		This replaces the previous heuristic (greedy hard-circle-simulated
+		error over the n_srcs_to_consider=50 lowest-RTT candidates, up to
+		50 pings per target).  That version optimized a different
+		estimator than the one scoring it and kept adding pings whose
+		lower RTTs override good estimates — measured on the 300x2204
+		mesh: its curve ROSE from 1,784 km (b=2617) to 2,161 (b=32000).
+		Every candidate pair is now examined; there is no candidate cap.
+
+		Order emitted:
+		1. per target, the single closest-VP ping, targets sorted by
+		   ascending floor distance (max error reduction first — each
+		   uncovered target scores the 10,000 km missing-estimate
+		   penalty, so reduction is 10,000 - floor);
+		2. every harmless pair (strictly higher RTT than the chosen
+		   ping's — can never override the estimate), arbitrary order.
+		Harmful pairs (RTT <= chosen ping's, farther location) are NEVER
+		emitted: perfect play spends leftover budget re-measuring
+		existing pairs, which the MeasData format already represents
+		(measurements() returning fewer than `budget` unique pairs).
+		The candidate-cap knob n_srcs_to_consider is ignored in this
+		mode (kept for the legacy converter paths)."""
+		primary: list[tuple[float, str, str, float]] = []
+		harmless: list[tuple[str, str]] = []
+		for dst, srcs in dst_to_src_rtts.items():
+			tgt = address_to_loc.get(dst)
+			cands = [(s, r) for s, r in srcs if s in address_to_loc]
+			if tgt is None or not cands:
+				continue
+			best_src, best_rtt = min(
+				cands, key=lambda sr: get_distance(address_to_loc[sr[0]], tgt))
+			floor_km = get_distance(address_to_loc[best_src], tgt)
+			primary.append((floor_km, best_src, dst, best_rtt))
+			for s, r in cands:
+				if s != best_src and r > best_rtt:
+					harmless.append((s, dst))
+		primary.sort(key=lambda x: x[0])
+		self.measurement_order = [(src, dst) for _, src, dst, _ in primary]
+		self.measurement_order.extend(harmless)
 
 	def solve(self) -> None:
 		pass

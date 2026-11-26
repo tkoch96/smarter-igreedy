@@ -43,12 +43,38 @@ DAILY_RESULTS_LIMIT = 100_000
 STOP_ERRORS = ("credit", "quota", "results limit", "daily results")
 
 
-def _create_ping_retry(dst_ip, src_prbs, description, packets=atlas_api.PING_PACKETS):
-    ok, resp = atlas_api.create_ping(dst_ip, src_prbs, description, packets=packets)
-    if not ok and "concurrent" in str(resp):
-        atlas_api.wait_for_capacity()
-        ok, resp = atlas_api.create_ping(dst_ip, src_prbs, description, packets=packets)
-    return ok, resp
+def _create_ping_retry(
+    dst_ip, src_prbs, description, packets=atlas_api.PING_PACKETS, attempts=4
+):
+    """Submit one measurement, absorbing transient failures.
+
+    A dropped connection, TLS hiccup or 5xx must never kill the submit
+    loop: the day's results allowance is the scarce resource, and a loop
+    that dies on batch 1 of 173 wastes the whole window (observed
+    2026-07-25, RemoteDisconnected on the first coverage batch). Account
+    limits are NOT transient, so those return immediately for the caller
+    to stop on."""
+    resp = {"error": {"detail": "no attempt made"}}
+    delay = 5
+    for attempt in range(attempts):
+        try:
+            ok, resp = atlas_api.create_ping(
+                dst_ip, src_prbs, description, packets=packets
+            )
+        except Exception as e:  # connection reset, DNS, TLS, read timeout
+            ok, resp = False, {"error": {"detail": f"{type(e).__name__}: {e}"}}
+        if ok:
+            return True, resp
+        detail = str(resp).lower()
+        if any(k in detail for k in STOP_ERRORS):
+            return False, resp
+        if "concurrent" in detail:
+            atlas_api.wait_for_capacity()
+            continue
+        if attempt < attempts - 1:
+            time.sleep(delay)
+            delay *= 2
+    return False, resp
 
 
 def run_daily(
@@ -154,6 +180,13 @@ def run_daily(
         (min(s, d), max(s, d)) for s, d, _ in state.results("ok")
     }
     anchors = {p["id"] for p in probes if p.get("anchor")}
+    # full-mesh bias: existing ok in-degree per destination steers new
+    # pairs onto already-dense columns (coverage tiers still lead)
+    dst_ok = dict(
+        state.db.execute(
+            "SELECT dst, COUNT(*) FROM pairs WHERE status='ok' GROUP BY dst"
+        )
+    )
     sched = DiversityScheduler(
         probes,
         attempted_pairs=state.attempted_pairs(),
@@ -162,6 +195,7 @@ def run_daily(
         verified_dsts=state.verified_dsts() | anchors,
         no_dst=no_dst,
         seed=seed if seed is not None else int(time.time()),
+        dst_ok_count=dst_ok,
     )
     batches = sched.plan_batches(n_pairs)
     if len(batches) > max_measurements:

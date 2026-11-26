@@ -477,7 +477,11 @@ def _run_oracle(sc: dict, snapshot_ks=()) -> tuple[list[float], dict]:
     (μ_t, σ_t)."""
     cheat_locs = dict(sc['vp_locs'])
     cheat_locs.update({tid: t['loc'] for tid, t in sc['targets'].items()})
-    pg = Perfect_Geolocator()
+    # These suites score the oracle through model-based (gaussian/MAP)
+    # estimation, not nearest-neighbor — request the legacy diverse
+    # ranking (the NN-exact order is optimal only for NN scoring and
+    # deliberately starves MAP of lower-RTT geometry).
+    pg = Perfect_Geolocator(converter_mode='gaussian')
     pg.set_data({'address_to_loc': cheat_locs,
                  'loc_loc_meas': sc['data']['loc_loc_meas']})
     order = pg.measurement_order
@@ -493,6 +497,19 @@ def _run_oracle(sc: dict, snapshot_ks=()) -> tuple[list[float], dict]:
                      for t, r in regions.items() if r.constraints}
         errs.append(_avg_error(estimates, sc['targets']))
         if k in snapshot_ks:
+            sizes = {t: r.get_region_size()
+                     for t, r in regions.items() if r.constraints}
+            snaps[k] = _snap(estimates, sizes)
+    # The exact oracle emits only pings that cannot hurt (one closest-VP
+    # ping per target + override-proof extras) and IDLES any leftover
+    # budget — re-measuring existing pairs, a no-op.  Hold the final
+    # error for those idle pings so per-seed curves stay rectangular.
+    while errs and len(errs) < TOTAL_BUDGET:
+        errs.append(errs[-1])
+        k = len(errs)
+        if k in snapshot_ks and k not in snaps:
+            estimates = {t: r.get_location()
+                         for t, r in regions.items() if r.constraints}
             sizes = {t: r.get_region_size()
                      for t, r in regions.items() if r.constraints}
             snaps[k] = _snap(estimates, sizes)

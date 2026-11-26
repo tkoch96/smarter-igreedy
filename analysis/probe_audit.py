@@ -1,3 +1,11 @@
+# ============================================================================
+# EXPERIMENT & ANALYSIS POLICY (2026-07-17): every experiment runs through
+# assess_geolocators.py — arms differ ONLY via the self.geolocators list
+# (plus CLI settings when genuinely new); every post-hoc analysis runs
+# through `assess_geolocators.py --report ...` (geoloc_analysis.py).
+# Do NOT write standalone drivers or one-off analysis scripts: duplicated
+# loaders/metrics branch and drift outside unit-test coverage.
+# ============================================================================
 """Probe audit on a small healthy world: at checkpoints during a greedy
 run, score EVERY remaining candidate two ways —
   greedy: the exact evaluator the auction uses (_evaluate_vp_chunk_worker)

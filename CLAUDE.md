@@ -12,9 +12,45 @@ intuitive approaches are considered cheating, and the model ladder (how each
 estimation idea motivated the next).
 
 Entry point: `assess_geolocators.py` → `Geolocator_Comparator.run()`.
+**Full algorithm description: `ALGORITHM.md`** (EM learning, phases,
+fiber snapping, hard geodesic caps, physics validity gate — with
+defaults vs opt-ins and the current best-known invocation).
+Active development handoff: `.claude/HANDOFF_algorithm_dev.md`.
 Latest results: `.claude/FIBER_GEOLOCATOR_RESULTS.md` (fiber-floor
 integration + scaling runs); atlas research agenda:
 `.claude/HANDOFF_routing_realism.md`; open items: `.claude/TODOS.md`.
+
+---
+
+## EXPERIMENT & ANALYSIS POLICY — assess_geolocators is the ONLY driver
+
+**Every experiment runs through `assess_geolocators.py`.** Arms differ
+ONLY via the `self.geolocators` list built in
+`build_configured_comparator` (constructor params on the geolocators),
+plus CLI settings when something genuinely new is needed. Never fork a
+standalone driver script, and never vary arms via process-global env
+switches — two arms that differ by an env var cannot coexist in one run
+record, which breaks paired comparison (measured: run-to-run jitter is
+5-10%, so cross-run A/Bs are noise-prone; same-run arms share the world,
+seed, and budgets exactly). `random` and `smart_perfect` are
+force-included baselines in every run and figure.
+
+**Every post-hoc analysis runs through `assess_geolocators.py --report
+<mode>`** (implemented in `geoloc_analysis.py` — one loader, one
+true-gain definition, one quadrant definition):
+
+```bash
+GEOLOC_WORLD=cache/world_<shape>.pkl python assess_geolocators.py \
+    --report {calibration|dormancy|compare|diagnosis} \
+    --run label=cache/geolocator_run_<shape><tag>.pkl[:strategy] \
+    [--run label2=...] [--audit cache/audit_snapshots_<tag>.pkl]
+```
+
+Do not write one-off analysis scripts: duplicated loaders/metrics branch
+and drift outside unit-test coverage (2026-07-17: eight ad-hoc scripts
+consolidated into `geoloc_analysis.py` after exactly this happened).
+Observational per-checkpoint board/candidate audits are built into the
+harness (`GEOLOC_AUDIT_SNAPSHOTS=<sidecar.pkl>`, `GEOLOC_AUDIT_TOPK`).
 
 ---
 
@@ -114,9 +150,22 @@ Location MAP multi-starts from [previous estimate, NN anchor]
 estimate on an arbitrary ring point whose zero residuals rob μ̂_t of its
 offset (the params-first pitfall through the back door).
 
-### `noise_model` toggle (soft modes)
+### `noise_model` toggle (soft modes AND the additive path)
 
-The per-residual likelihood shape is a constructor toggle on gaussian and
+**Additive path (current methodology, 2026-07-19)**: the additive MAP,
+node scan, both polish paths and the utility layer (support scoring +
+hypothesis-benefit window) accept `noise_model=ASYMMETRIC_NOISE` — a
+PRODUCT likelihood: (a) Laplace detours / gentle-gaussian lucky paths
+vs the model mean, × (b) a near-uniform disk anchored at RAW GEODESIC
+physics (slope 1.0, offset-free, `ADDITIVE_WALL_SIGMA_MS` = 2 ms
+softened edge). The wall anchor must never be the model mean and the
+width never the fitted variance — both failure modes were measured
+(ALGORITHM.md §5). Threaded from
+`Iterative_Greedy_Geolocator(noise_model=)` / `--noise-model
+asymmetric` (the `greedy_phased_fiber_asym` arm); pinned in
+tests/test_asymmetric_additive.py. Default stays bit-exact gaussian.
+
+The historical per-residual likelihood toggle on gaussian and
 em_gaussian modes (`noise_model=`, from `probabilistic_helpers`):
 
 - `GAUSSIAN_NOISE` (default) — r²/2σ²; thin-tailed, dragged by detours.
@@ -476,8 +525,13 @@ assess_geolocators.py              entry point / comparator harness.  Fully
                                    / order_seed=), NOT separate harnesses.  README
                                    "Running experiments" documents the settings
                                    matrix.
+geoloc_analysis.py                 the ONE post-hoc analysis path, invoked via
+                                   assess_geolocators --report (calibration /
+                                   dormancy / compare / diagnosis); shared
+                                   loader + true-gain + quadrant definitions
 assess_additive_real.py            real-mesh estimator comparison at matched
                                    measurements (NN / em / em_asym / additive)
+                                   [legacy standalone — see policy section]
 assess_probabilistic.py            real-data Gaussian vs hard-circle sweep (analysis only)
 analyze_latency_distance.py        offline RTT vs distance model fitting (analysis only)
 feasible_region_maintainer.py      FeasibleRegion: hard_circle + gaussian modes

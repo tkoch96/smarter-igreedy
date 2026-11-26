@@ -1,0 +1,176 @@
+"""Turn raw anchor-mesh traceroutes into paths of (network, place) hops.
+
+Each hop IP is mapped to
+  - an origin AS, by longest-prefix match in the RIS whois dump, and
+  - a city, from the RIPE IPmap daily dump.
+A hop's location is dropped if it is physically impossible from the source
+(its RTT is lower than light-in-fibre over the great circle allows). Then, per path,
+the largest set of located hops that is mutually consistent with the hop RTTs is
+marked keep=True: for hops i before j, great-circle(i, j) must be coverable in
+rtt_j - rtt_i (+ slack), with the source at 0 and the destination at the end-to-end RTT.
+This assumes hop RTTs reflect the forward path (symmetric routing).
+
+usage: python map_hops.py DATA_DIR      -> DATA_DIR/paths.jsonl.gz
+"""
+import sys, os, json, gzip, bz2, glob, ipaddress, collections
+import numpy as np
+
+SOL_SLACK_MS = 1.0
+CHAIN_SLACK_MS = 4.0
+
+
+def ip2int(s):
+    a, b, c, d = s.split('.')
+    return (int(a) << 24) | (int(b) << 16) | (int(c) << 8) | int(d)
+
+
+def load_ris(path, min_peers=5):
+    """prefix length -> {network int: origin AS}"""
+    t = collections.defaultdict(dict)
+    best = {}
+    with gzip.open(path, 'rt') as f:
+        for line in f:
+            if not line or line[0] in '%\n':
+                continue
+            p = line.split('\t')
+            if len(p) < 3 or '/' not in p[1]:
+                continue
+            try:
+                seen = int(p[2])
+            except ValueError:
+                continue
+            net, ln = p[1].split('/'); ln = int(ln)
+            if ln < 8 or seen < min_peers:
+                continue
+            k = (ln, ip2int(net))
+            if seen > best.get(k, 0):
+                best[k] = seen
+                t[ln][k[1]] = p[0]
+    return t
+
+
+def lookup_as(t, ip, lens=None):
+    for ln in sorted(t, reverse=True):
+        v = t[ln].get(ip & (0xFFFFFFFF << (32 - ln)) & 0xFFFFFFFF)
+        if v is not None:
+            return v
+    return None
+
+
+def load_ipmap(path):
+    m = {}
+    with bz2.open(path, 'rt') as f:
+        for line in f:
+            p = line.rstrip('\n').split(',')
+            if len(p) < 10 or ':' in p[0]:
+                continue
+            try:
+                m[p[0].split('/')[0]] = (p[2], p[5], float(p[7]), float(p[8]))
+            except ValueError:
+                continue
+    return m
+
+
+def hav(lat1, lon1, lat2, lon2):
+    p1, p2 = np.radians(lat1), np.radians(lat2); dl = np.radians(lon2 - lon1)
+    h = np.sin((p2 - p1) / 2) ** 2 + np.cos(p1) * np.cos(p2) * np.sin(dl / 2) ** 2
+    return float(2 * 6371.0 * np.arcsin(min(1.0, np.sqrt(h))))
+
+
+def consistent_chain(src, dst, rtt, hops):
+    """Mark the longest RTT-consistent chain of located hops (longest path in a DAG)."""
+    idx = [i for i, h in enumerate(hops) if h and h['lat'] is not None]
+    nodes = [(src[0], src[1], 0.0)] + [(hops[i]['lat'], hops[i]['lon'], hops[i]['rtt']) for i in idx] + [(dst[0], dst[1], rtt)]
+    n = len(nodes)
+    ok = lambda a, b: hav(nodes[a][0], nodes[a][1], nodes[b][0], nodes[b][1]) / 100.0 <= nodes[b][2] - nodes[a][2] + CHAIN_SLACK_MS
+    best = [-10 ** 9] * n; prev = [-1] * n; best[0] = 0
+    for j in range(1, n):
+        for i in range(j):
+            if best[i] >= 0 and best[i] + 1 > best[j] and ok(i, j):
+                best[j] = best[i] + 1; prev[j] = i
+    keep = set()
+    j = n - 1
+    if best[j] < 0:
+        return 0
+    while j > 0:
+        j = prev[j]
+        if j > 0:
+            keep.add(idx[j - 1])
+    for i in idx:
+        hops[i]['keep'] = i in keep
+    return len(keep)
+
+
+def main():
+    d = sys.argv[1]
+    anchors = {a['probe']: a for a in json.load(open(d + '/anchors.json')) if a.get('geometry')}
+    ris = load_ris(d + '/riswhoisdump.IPv4.gz')
+    ipmap = load_ipmap(sorted(glob.glob(d + '/geolocations_*.csv.bz2'))[-1])
+    print('RIS prefixes %d, IPmap addresses %d' % (sum(len(v) for v in ris.values()), len(ipmap)), flush=True)
+    st = collections.Counter()
+    as_cache = {}
+    out = gzip.open(d + '/paths.jsonl.gz.tmp', 'wt')
+    for fn in sorted(glob.glob(d + '/latest/*.json.gz')):
+        dst = int(os.path.basename(fn).split('_')[0])
+        try:
+            recs = json.load(gzip.open(fn))
+        except Exception:
+            st['bad_file'] += 1; continue
+        if not recs or recs[0].get('af') != 4:
+            continue
+        st['targets'] += 1
+        da = anchors.get(dst)
+        for r in recs:
+            src = r.get('prb_id'); sa = anchors.get(src)
+            if sa is None or da is None or src == dst:
+                continue
+            slon, slat = sa['geometry']['coordinates']
+            hops, rtt = [], None
+            for h in r.get('result', []):
+                c = collections.defaultdict(list)
+                for x in h.get('result', []):
+                    if 'from' in x and 'rtt' in x and 'err' not in x:
+                        c[x['from']].append(x['rtt'])
+                if not c:
+                    hops.append(None); continue
+                ip = max(c, key=lambda k: len(c[k])); hr = min(c[ip])
+                if ip == r.get('dst_addr'):
+                    rtt = hr; break
+                try:
+                    priv = ipaddress.ip_address(ip).is_private or ip.startswith('100.')
+                except ValueError:
+                    priv = True
+                asn = None
+                if not priv:
+                    if ip not in as_cache:
+                        as_cache[ip] = lookup_as(ris, ip2int(ip))
+                    asn = as_cache[ip]
+                loc = ipmap.get(ip)
+                st['hops'] += 1; st['hops_public'] += not priv
+                st['hops_as'] += asn is not None; st['hops_ipmap'] += loc is not None
+                if loc is not None and hr < hav(slat, slon, loc[2], loc[3]) / 100.0 - SOL_SLACK_MS:
+                    loc = None; st['hops_loc_impossible'] += 1
+                st['hops_loc'] += loc is not None
+                hops.append({'ip': ip, 'rtt': round(hr, 2), 'as': asn,
+                             'city': loc and loc[0], 'cc': loc and loc[1],
+                             'lat': loc and loc[2], 'lon': loc and loc[3]})
+            st['traces'] += 1
+            if rtt is None:
+                st['traces_no_reply'] += 1; continue
+            dlon_, dlat_ = da['geometry']['coordinates']
+            st['hops_loc_kept'] += consistent_chain((slat, slon), (dlat_, dlon_), rtt, hops)
+            st['hops_loc_in_replied'] += sum(1 for h in hops if h and h['lat'] is not None)
+            out.write(json.dumps({'src': src, 'dst': dst, 'rtt': round(rtt, 2), 'hops': hops}) + '\n')
+    out.close(); os.replace(d + '/paths.jsonl.gz.tmp', d + '/paths.jsonl.gz')
+    print(dict(st))
+    h = max(st['hops'], 1)
+    print('of %d responding hops: public %.0f%%, mapped to an AS %.0f%%, in IPmap %.0f%%, '
+          'location kept after speed-of-light check %.0f%%' % (
+              h, 100 * st['hops_public'] / h, 100 * st['hops_as'] / h,
+              100 * st['hops_ipmap'] / h, 100 * st['hops_loc'] / h))
+    print('located hops that are mutually consistent with the hop RTTs: %.0f%%' % (
+        100 * st['hops_loc_kept'] / max(st['hops_loc_in_replied'], 1)))
+
+
+if __name__ == '__main__':
+    main()

@@ -89,6 +89,65 @@ def convert_measurements(measurements, target_data, mode, rtt_model=None):
 	return estimated_locations
 
 
+class PhysicsViolationError(RuntimeError):
+	"""A geolocator reported an estimate that violates the geodesic bound
+	of a measurement it holds (estimate farther from a measuring VP than
+	rtt allows).  Raised immediately (GEOLOC_VALIDATE=error, the default
+	for strategies that own their estimates): the algorithm/model needs
+	rethinking, not averaging-over."""
+
+
+# Validity gate (user spec 2026-07-18): a 17 ms reading physically caps
+# its target at ~1,700 km great-circle from the VP — an estimate outside
+# ANY held measurement's cap is invalid, full stop.  VALIDATE_SLACK_KM
+# absorbs node/clock granularity (sub-ms readings).  Strategies that own
+# their estimates (get_current_estimates — the models under study) can be
+# hard-raised with GEOLOC_VALIDATE=error (the tripwire mode used for the
+# 2026-07-19 audit: it caught geodesic/fiber arms inventing locations
+# 4,700-10,800 km outside caps, and the capped arm's one 0.7 ms
+# granularity case); the DEFAULT is 'warn' (user decision 2026-07-19) —
+# violations are loudly counted and itemized but never kill an arm.
+# Converter baselines (e.g. NN, whose estimate sits AT one VP and can
+# structurally sit outside another VP's cap) always warn.
+# GEOLOC_VALIDATE=error|warn|off.
+VALIDATE_MODE = os.environ.get('GEOLOC_VALIDATE', 'warn')
+VALIDATE_SLACK_KM = 50.0
+
+
+def _validate_estimates(name, estimates, measurements, address_to_loc,
+                        budget, hard):
+	if VALIDATE_MODE == 'off' or not estimates:
+		return
+	from probabilistic_helpers import KM_PER_MS
+	viol = []
+	for src, dsts in measurements.items():
+		if src not in address_to_loc:
+			continue
+		vp = address_to_loc[src]
+		for dst, rtts in dsts.items():
+			est = estimates.get(dst)
+			if est is None or not rtts:
+				continue
+			cap = min(rtts) * KM_PER_MS + VALIDATE_SLACK_KM
+			d = get_distance(est, vp)
+			if d > cap:
+				viol.append((d - cap, dst, src, min(rtts), d))
+	if not viol:
+		return
+	viol.sort(reverse=True)
+	lines = "\n".join(
+		f"  {dst} estimated {d:.0f} km from {src} whose {rtt:.1f} ms "
+		f"reading allows at most {rtt * 100:.0f} km"
+		for _, dst, src, rtt, d in viol[:5])
+	msg = (f"[{name}] b={budget}: {len(viol)} estimates violate the "
+		f"geodesic bound of a held measurement — the model produced "
+		f"physically impossible locations; rethink the algorithm/model.\n"
+		+ lines)
+	if hard and VALIDATE_MODE == 'error':
+		raise PhysicsViolationError(msg)
+	print(f"PHYSICS-VALIDITY WARNING {msg}", flush=True)
+
+
 def evaluate_geolocator(geolocator, target_data, converter_mode, budgets,
                         rtt_model=None, progress_fn=None):
 	"""Run one geolocator over the budget grid; returns its plot_data
@@ -117,6 +176,10 @@ def evaluate_geolocator(geolocator, target_data, converter_mode, budgets,
 				budgeted_measurements, target_data, converter_mode,
 				rtt_model=rtt_model)
 
+		_validate_estimates(geolocator.name, estimated_locations,
+		                    budgeted_measurements, address_to_loc, budget,
+		                    hard=hasattr(geolocator, 'get_current_estimates'))
+
 		per_target = {}
 		for dst in all_targets:
 			if dst not in address_to_loc:
@@ -135,12 +198,105 @@ def evaluate_geolocator(geolocator, target_data, converter_mode, budgets,
 			plot_data['budgets'].append(budget)
 			plot_data['errors'].append(avg_error)
 			plot_data['per_target'][budget] = per_target
+			# Believed POSITIONS per checkpoint (2026-07-19): errors alone
+			# can't place the estimate on a map — the narrative reporter's
+			# case figures need where the arm THOUGHT the target was.
+			plot_data.setdefault('estimates', {})[budget] = {
+				dst: tuple(loc) for dst, loc in estimated_locations.items()}
 		if progress_fn:
 			_attach_debug_state(plot_data, geolocator)
 			_dump_atomic(plot_data, progress_fn)
+		if os.environ.get('GEOLOC_AUDIT_SNAPSHOTS'):
+			# Parallel arms each run in their own process but share the
+			# env var — writing ONE sidecar raced (os.replace collisions)
+			# and silently dropped other arms' audits.  Per-arm sidecars:
+			# <base>.<arm>.pkl; the analysis loaders glob and merge.
+			base = os.environ['GEOLOC_AUDIT_SNAPSHOTS']
+			root, ext = os.path.splitext(base)
+			_audit_snapshot(geolocator, target_data, per_target, budget,
+			                f"{root}.{geolocator.name}{ext}")
 
 	_attach_debug_state(plot_data, geolocator)
 	return plot_data
+
+
+_AUDIT_STORE: dict = {}
+
+
+def _audit_snapshot(geolocator, target_data, per_target, budget, out_fn):
+	"""OBSERVATIONAL checkpoint snapshot of a greedy's decision state —
+	reads live state and audits clones; never mutates the run.  Enabled
+	by GEOLOC_AUDIT_SNAPSHOTS=<sidecar.pkl>.
+
+	Per checkpoint: every live target's board row (cached bid, believed
+	size, hypothesis support, estimate, TRUE error), plus, for the
+	GEOLOC_AUDIT_TOPK targets by believed size and by true error, every
+	remaining candidate scored two ways — the auction's own utility
+	function (fresh) and the ground-truth gain of actually taking the
+	ping (clone + real rtt + reoptimize).  This is the raw material for
+	'a measurement that should be highly rated but isn't'."""
+	if not hasattr(geolocator, 'best_vp_cache'):
+		return
+	import time as _time
+	from iterative_greedy_geolocator import _evaluate_vp_chunk_worker
+	addr = target_data['address_to_loc']
+	m = target_data['loc_loc_meas']
+	t0 = _time.time()
+
+	board = {}
+	for dst in geolocator.targets:
+		region = geolocator.target_regions.get(dst)
+		if region is None or not region.constraints:
+			continue
+		src, bid = geolocator.best_vp_cache.get(dst, (None, float('nan')))
+		board[dst] = {
+			'bid_src': src, 'bid': float(bid),
+			'size': geolocator.current_region_sizes.get(dst),
+			'n_hyp': len(region.hypotheses),
+			'spread': region.hypothesis_spread_km(),
+			'rel': region.gain_reliability,
+			'n_constraints': len(region.constraints),
+			'est': tuple(region.get_location()),
+			'true_err': per_target.get(dst),
+			'n_unused': sum(1 for s in geolocator.available_measurements[dst]
+			                if s not in geolocator.measurements_used[dst]),
+		}
+
+	k = int(os.environ.get('GEOLOC_AUDIT_TOPK', '30'))
+	by_size = sorted(board, key=lambda d: -(board[d]['size'] or 0.0))[:k]
+	by_err = sorted(board, key=lambda d: -(board[d]['true_err'] or 0.0))[:k]
+	audits = {}
+	for dst in dict.fromkeys(list(by_size) + list(by_err)):
+		avail = [s for s in geolocator.available_measurements[dst]
+		         if s not in geolocator.measurements_used[dst]]
+		if not avail:
+			continue
+		region = geolocator.target_regions[dst]
+		cur_size = region.get_region_size()
+		scored = dict(_evaluate_vp_chunk_worker(
+			avail, dst, region, [geolocator.vp_locations[s] for s in avail],
+			cur_size, geolocator.utility_func, geolocator.rtt_func,
+			[False] * len(avail)))
+		err_before = board[dst]['true_err']
+		rows = []
+		for s in avail:
+			clone = region.clone()
+			clone.add_measurement(geolocator.vp_locations[s],
+			                      min(m[s][dst]), src=s,
+			                      update_estimate=False)
+			clone.reoptimize()
+			true_gain = err_before - get_distance(clone.get_location(),
+			                                      addr[dst])
+			rows.append((s, float(scored[s]), float(true_gain)))
+		audits[dst] = rows
+
+	store = _AUDIT_STORE.setdefault(geolocator.name, {})
+	store[budget] = {'board': board, 'audits': audits,
+	                 'snapshot_seconds': _time.time() - t0}
+	_dump_atomic(_AUDIT_STORE, out_fn)
+	print(f"[audit] b={budget}: {len(board)} board rows, "
+	      f"{len(audits)} audited targets in {store[budget]['snapshot_seconds']:.0f}s",
+	      flush=True)
 
 
 def _attach_debug_state(plot_data, geolocator):
@@ -342,6 +498,290 @@ def facility_select_sources(m, addr, targets, n):
 	return chosen
 
 
+class MeshDataLoader:
+	"""Owns acquisition and sampling of measurement meshes — the single
+	data-access class the harness (and anything else) goes through.
+
+	Wraps a raw data source ('merged' = internet_gmaps mesh_data daily
+	mesh + live campaign; 'legacy' = the symmetric daily-dump cache) and
+	exposes samplers.  load_good_mesh() is the diversity-aware sampler
+	(2026-07-17 spec: measured cc-pair coverage, region caps, per-dst
+	measurement depth, mean ideal-oracle floor budget).  Instances are
+	cheap; raw data is loaded lazily and cached per instance."""
+
+	def __init__(self, data_source='merged', max_rtt_ms=None):
+		self.data_source = data_source
+		self.max_rtt_ms = max_rtt_ms
+		self._raw = None
+
+	def load_raw(self):
+		if self._raw is not None:
+			return self._raw
+		if self.data_source == 'merged':
+			from mesh_data import load_target_data
+			d = load_target_data()
+			td = {
+				'address_to_loc': dict(d['address_to_loc']),
+				'loc_loc_meas': {s: {t: [float(r)] for t, r in dsts.items()}
+				                 for s, dsts in d['loc_loc_meas'].items()},
+			}
+		else:
+			cache_fn = os.path.join(CACHE_DIR, 'cached_target_data.pkl')
+			if not os.path.exists(cache_fn):
+				rap = RipeAtlasPipeline(start_date="2026-02-24",
+				                        end_date="2026-02-24")
+				rap.execute()
+				td = rap.load_parsed_target_data()
+				pickle.dump(td, open(cache_fn, 'wb'))
+			else:
+				td = pickle.load(open(cache_fn, 'rb'))
+				for src in td['loc_loc_meas']:
+					for dst in td['loc_loc_meas'][src]:
+						td['loc_loc_meas'][src][dst] = [td['loc_loc_meas'][src][dst]]
+		self._raw = td
+		return td
+
+	def load_good_mesh(self, n_src, n_dst, raw=None, seed=31415,
+	                   min_meas=8, floor_target_km=500.0,
+	                   region_cap=0.35, cover_frac=0.6):
+		"""Diversity-aware world sampler (2026-07-17 spec):
+
+		- maximize MEASURED (src_country -> dst_country) pair coverage —
+		  not just country counts: a pair only scores if a chosen source
+		  actually measured a chosen destination;
+		- geographic spread with no single-region fixation (no region may
+		  exceed region_cap of either side's budget, unless every region
+		  still offering candidates is capped);
+		- every chosen destination has >= min_meas chosen sources that
+		  measured it;
+		- the ideal-oracle floor (mean over destinations of the distance to
+		  the closest chosen measuring source) stays <= floor_target_km,
+		  enforced as a running budget so diverse-but-far destinations are
+		  paid for by well-covered ones.
+
+		Sources in two tranches: cover_frac of the budget does lazy
+		set-cover of candidate destinations within floor_target_km (drives
+		the floor); the remainder maximizes new measured cc-pairs.  Both
+		region-capped, seeded-jitter tie-breaks (lexicographic ties cluster
+		geographically — the 2026-07-10 sampler collapse).  A repair pass
+		replaces sources that measure no chosen destination.  Falls short
+		LOUDLY (meta achieved.dst_shortfall) instead of silently relaxing."""
+		import heapq
+		import reverse_geocoder as rgc
+		from collections import Counter
+		if raw is None:
+			raw = self.load_raw()
+		addr = raw['address_to_loc']
+		m = raw['loc_loc_meas']
+		rng = np.random.default_rng(seed)
+
+		all_srcs = [s for s in m if s in addr]
+		dst_srcs: dict = {}
+		for s in all_srcs:
+			for d in m[s]:
+				if d in addr:
+					dst_srcs.setdefault(d, []).append(s)
+		cand_dsts = {d for d, ss in dst_srcs.items() if len(ss) >= min_meas}
+
+		nodes = list(dict.fromkeys(all_srcs + sorted(cand_dsts)))
+		ccs = rgc.search([tuple(map(float, addr[a])) for a in nodes],
+		                 mode=1, verbose=False)
+		cc = {a: r['cc'] for a, r in zip(nodes, ccs)}
+		reg = {a: region_of(cc[a]) for a in nodes}
+
+		src_dsts = {s: [d for d in m[s] if d in cand_dsts] for s in all_srcs}
+		src_cover = {s: {d for d in ds
+		                 if get_distance(addr[s], addr[d]) <= floor_target_km}
+		             for s, ds in src_dsts.items()}
+		src_pairs = {s: {(cc[s], cc[d]) for d in ds}
+		             for s, ds in src_dsts.items()}
+
+		cap_s = max(1, int(region_cap * n_src))
+		region_n: Counter = Counter()
+		chosen_src: list = []
+		chosen_set: set = set()
+
+		def src_region_ok(s):
+			if region_n[reg[s]] < cap_s:
+				return True
+			return all(region_n[reg[x]] >= cap_s
+			           for x in all_srcs if x not in chosen_set)
+
+		def lazy_greedy(pool, gain_fn, commit_fn, n_stop, region_fn):
+			"""Standard lazy greedy for monotone-diminishing gains."""
+			heap = [(-gain_fn(x) - rng.random() * 1e-6, x) for x in pool]
+			heapq.heapify(heap)
+			while heap and len(chosen_src) < n_stop:
+				neg, x = heapq.heappop(heap)
+				if x in chosen_set or not region_fn(x):
+					continue
+				g = gain_fn(x)
+				if g <= 0:
+					continue
+				if heap and -heap[0][0] > g + 1e-9:
+					heapq.heappush(heap, (-g - rng.random() * 1e-6, x))
+					continue
+				chosen_src.append(x)
+				chosen_set.add(x)
+				region_n[reg[x]] += 1
+				commit_fn(x)
+
+		covered: set = set()
+		lazy_greedy(all_srcs,
+		            lambda s: len(src_cover[s] - covered),
+		            lambda s: covered.update(src_cover[s]),
+		            int(cover_frac * n_src), src_region_ok)
+		seen_pairs: set = set()
+		for s in chosen_src:
+			seen_pairs.update(src_pairs[s])
+		lazy_greedy(all_srcs,
+		            lambda s: len(src_pairs[s] - seen_pairs),
+		            lambda s: seen_pairs.update(src_pairs[s]),
+		            n_src, src_region_ok)
+
+		# ---- destination selection under the floor budget ----
+		src_of: dict = {}
+		floor_d: dict = {}
+		pairs_d: dict = {}
+		for d in sorted(cand_dsts):
+			meas = [s for s in dst_srcs[d] if s in chosen_set]
+			if len(meas) >= min_meas:
+				src_of[d] = meas
+				floor_d[d] = min(get_distance(addr[s], addr[d]) for s in meas)
+				pairs_d[d] = {(cc[s], cc[d]) for s in meas}
+		elig = sorted(src_of)
+		# Complete-ability must be judged against what EXISTS: when fewer
+		# destinations are eligible than requested, budgeting for n_dst
+		# makes every candidate look unaffordable (measured: 350x3000 chose
+		# zero targets).  The shortfall is still reported loudly.
+		n_eff = min(n_dst, len(elig))
+		spent = 0.0
+		# cap against what will actually be chosen: under shortfall a cap
+		# computed from the REQUEST lets one region dominate the smaller
+		# realized set (measured: 350x3000 -> 1,932 chosen, Europe 54%)
+		cap_d = max(1, int(region_cap * n_eff))
+		dregion_n: Counter = Counter()
+		dst_pairs: set = set()
+		chosen_dst: list = []
+		chosen_dset: set = set()
+
+		# Affordability-frontier greedy (O(n log n); the deferred-recycle
+		# version re-sorted the pool per admission — 14 CPU-min at 3k dsts):
+		# destinations enter the score heap once the running-mean slack
+		# covers their floor (slack grows with every cheap pick, shrinks
+		# after an expensive one), and the final trim below still guarantees
+		# mean <= target no matter where the loop stops.
+		order = sorted(elig, key=lambda d: floor_d[d])
+		ptr = 0
+		heap: list = []
+		costly: list = []   # (floor, d) popped when slack had shrunk
+		elig_region: Counter = Counter(reg[d] for d in elig)
+
+		def dst_region_ok(d):
+			if dregion_n[reg[d]] < cap_d:
+				return True
+			return all(dregion_n[r] >= cap_d
+			           for r, nr in elig_region.items() if nr > 0)
+
+		while len(chosen_dst) < n_eff:
+			slack = floor_target_km * (len(chosen_dst) + 1) - spent
+			while ptr < len(order) and floor_d[order[ptr]] <= slack:
+				d = order[ptr]; ptr += 1
+				heapq.heappush(heap, (-len(pairs_d[d]) - 2.0
+				                     - rng.random() * 1e-6, d))
+			while costly and costly[0][0] <= slack:
+				_, d = heapq.heappop(costly)
+				heapq.heappush(heap, (-len(pairs_d[d]) - 2.0
+				                     - rng.random() * 1e-6, d))
+			if not heap:
+				break
+			neg, d = heapq.heappop(heap)
+			if d in chosen_dset:
+				continue
+			if not dst_region_ok(d):
+				elig_region[reg[d]] -= 1
+				continue
+			if floor_d[d] > slack:
+				heapq.heappush(costly, (floor_d[d], d))
+				continue
+			bonus = 2.0 * (1.0 - dregion_n[reg[d]] / max(len(chosen_dst), 1))
+			g = len(pairs_d[d] - dst_pairs) + bonus
+			if heap and -heap[0][0] > g + 1e-9:
+				heapq.heappush(heap, (-g - rng.random() * 1e-6, d))
+				continue
+			chosen_dst.append(d)
+			chosen_dset.add(d)
+			elig_region[reg[d]] -= 1
+			dregion_n[reg[d]] += 1
+			spent += floor_d[d]
+			dst_pairs.update(pairs_d[d])
+
+		# ---- trim: the greedy may stop short of n_eff (caps/affordability),
+		# leaving the mean floor above target even though every admission was
+		# individually justified (measured: 200x1000 stopped at 856 with mean
+		# 561).  Drop the most expensive picks until the invariant holds.
+		while chosen_dst and spent / len(chosen_dst) > floor_target_km:
+			worst = max(chosen_dst, key=lambda d: floor_d[d])
+			chosen_dst.remove(worst)
+			chosen_dset.discard(worst)
+			dregion_n[reg[worst]] -= 1
+			spent -= floor_d[worst]
+		# recompute the measured cc-pair set over the FINAL destination set
+		dst_pairs = set()
+		for d in chosen_dst:
+			dst_pairs.update(pairs_d[d])
+
+		# ---- repair: drop sources measuring no chosen destination ----
+		useful = {s for d in chosen_dst for s in src_of[d]}
+		dead = [s for s in chosen_src if s not in useful]
+		if dead:
+			for s in dead:
+				chosen_set.discard(s)
+				region_n[reg[s]] -= 1
+			chosen_src = [s for s in chosen_src if s in useful]
+			lazy_greedy(all_srcs,
+			            lambda s: (len({(cc[s], cc[d]) for d in src_dsts[s]
+			                            if d in chosen_dset} - dst_pairs)
+			                       + (0.1 if any(d in chosen_dset
+			                                     for d in src_dsts[s]) else 0)),
+			            lambda s: dst_pairs.update(
+			                {(cc[s], cc[d]) for d in src_dsts[s]
+			                 if d in chosen_dset}),
+			            n_src, src_region_ok)
+
+		# ---- materialize ----
+		new_meas = {}
+		for s in chosen_src:
+			row = {d: m[s][d] for d in m[s] if d in chosen_dset}
+			if row:
+				new_meas[s] = row
+		out_td = {
+			'address_to_loc': {a: addr[a] for a in set(new_meas) | chosen_dset},
+			'loc_loc_meas': new_meas,
+		}
+		n_pairs = sum(len(v) for v in new_meas.values())
+		mean_floor = (spent / len(chosen_dst)) if chosen_dst else float('nan')
+		meta = {
+			'n_sources': len(new_meas), 'n_targets': len(chosen_dst),
+			'targets_dropped_uncovered': 0, 'n_pairs': n_pairs,
+			'k_vps_per_target': None, 'seed': seed,
+			'source_selection': 'diverse',
+			'sampler': {'min_meas': min_meas,
+			            'floor_target_km': floor_target_km,
+			            'region_cap': region_cap, 'cover_frac': cover_frac},
+			'achieved': {'mean_floor_km': mean_floor,
+			             'cc_pairs': len(dst_pairs),
+			             'dst_shortfall': n_dst - len(chosen_dst),
+			             'dead_sources_replaced': len(dead)},
+		}
+		print(f"diverse subsample: {len(chosen_dst)}/{n_dst} targets, "
+		      f"{len(new_meas)} sources, {n_pairs} pairs, "
+		      f"mean floor {mean_floor:.0f} km, "
+		      f"{len(dst_pairs)} measured cc-pairs, "
+		      f"{len(dead)} dead sources replaced", flush=True)
+		return out_td, meta
+
+
 class Geolocator_Comparator:
 	def __init__(self, geolocators=None, data_source='legacy'):
 		# Greedy variants carry their own estimates (get_current_estimates);
@@ -376,6 +816,7 @@ class Geolocator_Comparator:
 		# mesh is ASYMMETRIC (campaign targets are dst-only with thin,
 		# disjoint source sets), so use the n_targets sampling path with it.
 		self.data_source = data_source
+		self.data_loader = MeshDataLoader(data_source)
 		self.target_data = None
 		self.experiment_meta = {}
 		self._subsampled = False
@@ -400,26 +841,7 @@ class Geolocator_Comparator:
 			      f"dropped {n0 - n1}/{n0} pairs", flush=True)
 
 	def _load_target_measurement_data(self):
-		if self.data_source == 'merged':
-			from mesh_data import load_target_data
-			d = load_target_data()
-			self.target_data = {
-				'address_to_loc': dict(d['address_to_loc']),
-				'loc_loc_meas': {s: {t: [float(r)] for t, r in dsts.items()}
-				                 for s, dsts in d['loc_loc_meas'].items()},
-			}
-			return
-		cache_fn = os.path.join(CACHE_DIR, 'cached_target_data.pkl')
-		if not os.path.exists(cache_fn):
-			rap = RipeAtlasPipeline(start_date="2026-02-24", end_date="2026-02-24")
-			rap.execute()
-			self.target_data = rap.load_parsed_target_data()
-			pickle.dump(self.target_data, open(cache_fn, 'wb'))
-		else:
-			self.target_data = pickle.load(open(cache_fn, 'rb'))
-			for src in self.target_data['loc_loc_meas']:
-				for dst in self.target_data['loc_loc_meas'][src]:
-					self.target_data['loc_loc_meas'][src][dst] = [self.target_data['loc_loc_meas'][src][dst]]
+		self.target_data = self.data_loader.load_raw()
 
 	def convert_measurements_to_locations(self, measurements):
 		"""
@@ -568,6 +990,15 @@ class Geolocator_Comparator:
 		      f"({dropped} dropped uncovered), {len(new_meas)} sources, "
 		      f"{n_pairs} measured pairs", flush=True)
 
+	def get_diverse_subsample(self, n_srcs, n_dsts, **kw):
+		"""Delegates to MeshDataLoader.load_good_mesh (the classful API);
+		pre-loaded/injected self.target_data is passed through as the raw
+		mesh, preserving the historical call sites and tests."""
+		self._subsampled = True
+		self.target_data, self.experiment_meta = \
+			self.data_loader.load_good_mesh(n_srcs, n_dsts,
+			                                raw=self.target_data, **kw)
+
 	def do_cache(self, geolocator):
 		return {'smart_perfect': True, 'random': True}.get(geolocator.name, False)
 
@@ -583,8 +1014,8 @@ class Geolocator_Comparator:
 		return os.path.join(d, f"{geolocator.name}_{shape}{tag}.pkl")
 
 	def run(self, min_budget=100, max_budget=2500, step=100, n_subsample=100,
-	        parallel=False, budgets=None, n_targets=None, k_vps_per_target=None,
-	        tag='', fig_name=None):
+	        parallel=True, budgets=None, n_targets=None, k_vps_per_target=None,
+	        tag='', fig_name=None, arm_concurrency=3):
 		## Two-phase comparison, analogous to a train/test split:
 		##   (a) selection  - geolocator.measurements(budget) decides which pings
 		##       to spend, under realistic information limits (no ground truth;
@@ -621,16 +1052,27 @@ class Geolocator_Comparator:
 				to_run.append(geolocator)
 
 		if parallel:
+			# DEFAULT (user spec 2026-07-19): arms are single-core-bound
+			# (phased utilities dispatch inline — IPC costs more than the
+			# per-candidate work), so serial runs left ~9 of 10 cores idle.
 			# Geolocators are independent objects — one child process each.
 			# Plain (non-daemonic) Processes, not a Pool: the greedys spawn
 			# their own inner worker pools, which daemonic pool workers are
 			# not allowed to do. Watch CPU oversubscription: each greedy's
 			# inner pool defaults to cpu_count workers — pass max_workers
 			# to the greedy constructors when running many in parallel.
+			# arm_concurrency caps how many arms run at once (small
+			# machines: each arm is single-core-bound but 10+ at once
+			# oversubscribes a 4-core laptop) — a rolling batch: as one
+			# arm finishes, the next launches.
 			q = multiprocessing.get_context('spawn').Queue()
 			procs = []
-			for geolocator in to_run:
-				print(f"\n--- Launching {geolocator.name} (parallel) ---")
+			pending = list(to_run)
+
+			def launch_next():
+				geolocator = pending.pop(0)
+				print(f"\n--- Launching {geolocator.name} (parallel) ---",
+				      flush=True)
 				p = multiprocessing.get_context('spawn').Process(
 					target=_parallel_worker,
 					args=(geolocator, self.target_data,
@@ -639,10 +1081,14 @@ class Geolocator_Comparator:
 					      self._progress_fn(geolocator, shape, tag)))
 				p.start()
 				procs.append(p)
+
+			cap = max(1, int(arm_concurrency or len(to_run)))
+			for _ in range(min(cap, len(pending))):
+				launch_next()
 			# One strategy failing must not lose the others' results: the
 			# survivors still land in the run record; failures are loud.
 			failures = {}
-			for _ in procs:
+			for _ in range(len(to_run)):
 				name, pd, err = q.get()
 				if err is not None:
 					failures[name] = err
@@ -650,19 +1096,28 @@ class Geolocator_Comparator:
 					      flush=True)
 				else:
 					self.plot_data[name] = pd
+				if pending:
+					launch_next()
 			for p in procs:
 				p.join()
 		else:
 			failures = {}
 			for geolocator in to_run:
 				print(f"\n--- Running {geolocator.name} ---")
-				self.plot_data[geolocator.name] = evaluate_geolocator(
-					geolocator, self.target_data,
-					self._converter_mode_for(geolocator), budgets,
-					rtt_model=getattr(geolocator, 'rtt_model', None),
-					progress_fn=self._progress_fn(geolocator, shape, tag))
-				if hasattr(geolocator, 'cleanup'):
-					geolocator.cleanup()
+				try:
+					self.plot_data[geolocator.name] = evaluate_geolocator(
+						geolocator, self.target_data,
+						self._converter_mode_for(geolocator), budgets,
+						rtt_model=getattr(geolocator, 'rtt_model', None),
+						progress_fn=self._progress_fn(geolocator, shape, tag))
+				except PhysicsViolationError as e:
+					# invalid arms die loudly and individually; the rest of
+					# the comparison still lands (parallel-path semantics)
+					print(f"!!! {geolocator.name} INVALIDATED by the physics "
+					      f"gate (continuing with the rest):\n{e}", flush=True)
+				finally:
+					if hasattr(geolocator, 'cleanup'):
+						geolocator.cleanup()
 
 		for geolocator in to_run:
 			if self.do_cache(geolocator) and geolocator.name in self.plot_data:
@@ -684,6 +1139,42 @@ class Geolocator_Comparator:
 		# Call the plotting function after all geolocators have run (or loaded)
 		fig_name = fig_name or f"geolocator_results_{shape}{tag}.pdf"
 		plot_error_over_budget(self.plot_data, os.path.join(FIG_DIR, fig_name))
+
+		# Automatic end-of-run debugging reports (default on;
+		# --no-post-report / GEOLOC_POST_REPORT=0 to skip), under
+		# logs/<uid>/ so every run carries its own diagnosis:
+		#   plateau.txt + plateau_<arm>.png  (decomposition/calibration)
+		#   decisions.txt + decisions/*.png  (waste / left-on-the-table
+		#                                     world-map case studies)
+		if getattr(self, 'post_report', True):
+			uid = (tag or '_untagged').lstrip('_')
+			out_dir = os.path.join(
+				os.path.dirname(os.path.abspath(__file__)), 'logs', uid)
+			audit_env = os.environ.get('GEOLOC_AUDIT_SNAPSHOTS')
+			try:
+				from geoloc_analysis import post_run_report
+				post_run_report(run_fn, self.target_data, out_dir,
+				                audit_env)
+			except (Exception, SystemExit) as e:
+				print(f"!!! post-run plateau report failed ({e!r}) — run "
+				      f"results are safe on disk; rerun via --report "
+				      f"plateau", flush=True)
+			try:
+				import contextlib
+				from report_decisions import run_report
+				dec_dir = os.path.join(out_dir, 'decisions')
+				os.makedirs(dec_dir, exist_ok=True)
+				dec_txt = os.path.join(out_dir, 'decisions.txt')
+				with open(dec_txt, 'w') as fh, \
+						contextlib.redirect_stdout(fh):
+					run_report(run_fn, self.target_data, audit_env,
+					           n=4, fig_dir=dec_dir)
+				print(f"post-run report: {dec_txt} + case figures in "
+				      f"{dec_dir}/", flush=True)
+			except (Exception, SystemExit) as e:
+				print(f"!!! post-run decisions report failed ({e!r}) — "
+				      f"rerun via report_decisions.py --uid {uid}",
+				      flush=True)
 
 
 REGIONS = {
@@ -757,19 +1248,25 @@ _SETTINGS = {
 	'budget_step':      ('GEOLOC_BUDGET_STEP',    100,                 int),
 	'budget_spacing':   ('GEOLOC_BUDGET_SPACING', 'linear',            str),
 	'budget_points':    ('GEOLOC_BUDGET_POINTS',  10,                  int),
-	'fiber':            ('GEOLOC_FIBER',          False,               lambda v: v == '1'),
+	'fiber':            ('GEOLOC_FIBER',          True,                lambda v: v == '1'),
+	'phys_uncertainty': ('GEOLOC_PHYS_UNC_ARM',   'off',               str),
+	'hard_cap_slope':   ('GEOLOC_HARD_CAP_ARM',   None,                float),
+	'noise_model':      ('GEOLOC_NOISE_ARM',      'gaussian',          str),
+	'prior_grid':       ('GEOLOC_PRIOR_GRID',     None,                str),
 	'fiber_slope':      ('GEOLOC_FIBER_SLOPE',    1.3,                 float),
 	'fiber_offset_ms':  ('GEOLOC_FIBER_OFFSET',   0.0,                 float),
 	'strategies':       ('GEOLOC_STRATEGIES',     None,                str),
 	'converter_mode':   ('GEOLOC_CONVERTER',      'nearest_neighbor',  str),
 	'workers':          ('GEOLOC_WORKERS',        6,                   int),
+	'arm_concurrency':  ('GEOLOC_ARM_CONCURRENCY', 3,                  int),
 	'oracle_candidates':('GEOLOC_ORACLE_CANDS',   50,                  int),
 	'oracle_converter': ('GEOLOC_ORACLE_CONVERTER', 'nearest_neighbor', str),
 	'tag':              ('GEOLOC_TAG',            '',                  str),
 	'fig_name':         ('GEOLOC_FIG_NAME',       None,                str),
 	'seed':             ('GEOLOC_SEED',           31415,               int),
-	'parallel':         ('GEOLOC_PARALLEL',       False,               lambda v: v == '1'),
+	'parallel':         ('GEOLOC_PARALLEL',       True,                lambda v: v == '1'),
 	'breakdown':        ('GEOLOC_BREAKDOWN',      True,                lambda v: v != '0'),
+	'post_report':      ('GEOLOC_POST_REPORT',    True,                lambda v: v != '0'),
 	'max_rtt_ms':       ('GEOLOC_MAX_RTT',        None,                float),
 	'knob_grid':        ('GEOLOC_KNOB_GRID',       False,               lambda v: v == '1'),
 	'grid_concurrency': ('GEOLOC_GRID_CONCURRENCY', 3,                  int),
@@ -777,6 +1274,11 @@ _SETTINGS = {
 	'floor_sweep_sources': ('GEOLOC_FLOOR_SOURCES', '200,1000,0',      str),
 	'floor_sweep_seeds':   ('GEOLOC_FLOOR_SEEDS',   3,                 int),
 	'source_selection':    ('GEOLOC_SOURCE_SELECTION', 'coverage',     str),
+	'sampler':             ('GEOLOC_SAMPLER',        'legacy',            str),
+	'min_meas':            ('GEOLOC_MIN_MEAS',       8,                   int),
+	'floor_target_km':     ('GEOLOC_FLOOR_TARGET',   500.0,               float),
+	'region_cap':          ('GEOLOC_REGION_CAP',     0.35,                float),
+	'sample_only':         ('GEOLOC_SAMPLE_ONLY',    False,               lambda v: v == '1'),
 }
 
 
@@ -796,6 +1298,15 @@ def parse_settings(argv=None):
 	p.add_argument('--replot', metavar='RUN_PKL',
 	               help='regenerate figures + breakdown from an existing '
 	                    'cache/geolocator_run_*.pkl without running anything')
+	p.add_argument('--report', choices=('calibration', 'dormancy', 'cases', 'world', 'plateau', 'oraclegap',
+	                                    'compare', 'diagnosis'),
+	               help='post-hoc analysis of existing run pickles '
+	                    '(geoloc_analysis.py — the ONE analysis path); '
+	                    'needs --run and GEOLOC_WORLD')
+	p.add_argument('--run', action='append', metavar='LABEL=PKL[:STRATEGY]',
+	               help='run pickle for --report (repeatable)')
+	p.add_argument('--audit', metavar='AUDIT_PKL',
+	               help='GEOLOC_AUDIT_SNAPSHOTS sidecar for --report diagnosis')
 	p.add_argument('--data', choices=('legacy', 'merged'),
 	               help='legacy = symmetric daily-dump cache; merged = daily '
 	                    'mesh + live campaign (asymmetric; use --n-targets)')
@@ -811,6 +1322,23 @@ def parse_settings(argv=None):
 	                    'sweep; uses target ground truth to CONSTRUCT the '
 	                    'benchmark world, so floors are as low as the source '
 	                    'budget allows)')
+	p.add_argument('--sampler', choices=('legacy', 'diverse'),
+	               help='world sampler: legacy (get_random_subsample) or '
+	                    'diverse (measured cc-pair coverage + region caps + '
+	                    'mean-floor budget; see get_diverse_subsample)')
+	p.add_argument('--min-meas', type=int, dest='min_meas',
+	               help='diverse sampler: min chosen sources measuring each '
+	                    'chosen destination (default 8)')
+	p.add_argument('--floor-target-km', type=float, dest='floor_target_km',
+	               help='diverse sampler: mean ideal-oracle floor budget '
+	                    '(default 500 km)')
+	p.add_argument('--region-cap', type=float, dest='region_cap',
+	               help='diverse sampler: max fraction of either budget in '
+	                    'one region (default 0.35)')
+	p.add_argument('--sample-only', action='store_true', default=None,
+	               dest='sample_only',
+	               help='sample + snapshot the world, print its meta, and '
+	                    'exit without running any strategies')
 	p.add_argument('--budgets', help='explicit comma list, e.g. 1500,3000,6000')
 	p.add_argument('--min-budget', type=int)
 	p.add_argument('--max-budget', type=int)
@@ -825,7 +1353,39 @@ def parse_settings(argv=None):
 	               help='number of log-spaced checkpoints (default 10)')
 	p.add_argument('--fiber', action='store_true', default=None,
 	               help='add fiber-floor variants (greedy_fiber, '
-	                    'greedy_phased_fiber)')
+	                    'greedy_phased_fiber); ON by default — the standard '
+	                    'figure carries greedy_phased_fiber')
+	p.add_argument('--no-fiber', dest='fiber', action='store_false',
+	               default=None,
+	               help='skip building the fiber model/variants')
+	p.add_argument('--hard-cap-slope', type=float, dest='hard_cap_slope',
+	               help='add the greedy_phased_fiber_cap arm: fiber greedy '
+	                    'whose estimation layer enforces the per-measurement '
+	                    'hard geodesic cap d <= rtt*100/SLOPE (try 1.1)')
+	p.add_argument('--prior-grid', dest='prior_grid',
+	               metavar='S1,S2,..:V1,V2,..',
+	               help='replace the experiment arms with a regularization '
+	                    'grid over the STRICT product base: prior strengths '
+	                    'before the colon, variance treatments after '
+	                    '(numbers = var cap in ms^2, "learn" = uncapped, '
+	                    '"frozen" = variance families not learned).  '
+	                    'Marginal sweep — S values run at var=learn, var '
+	                    'values at S=2 — unless "x" prefixes the spec '
+	                    '(full cross product).  random+smart_perfect ride.')
+	p.add_argument('--noise-model', choices=('gaussian', 'asymmetric'),
+	               dest='noise_model',
+	               help='add the greedy_phased_fiber_asym arm: the fiber '
+	                    'greedy whose additive estimation AND utility layers '
+	                    'price residuals one-sidedly (linear Laplace detours, '
+	                    'fixed physical wall below the floor) instead of the '
+	                    'symmetric gaussian. gaussian (default) = no extra arm')
+	p.add_argument('--phys-uncertainty', choices=('off', 'explore'),
+	               dest='phys_uncertainty',
+	               help="add the greedy_phased_fiber_unc arm: the fiber "
+	                    "greedy with model-free physics-feasibility "
+	                    "uncertainty in the given mode ('explore' = "
+	                    "phased exploration weighted by feasible-node "
+	                    "volume). off (default) = no extra arm")
 	p.add_argument('--fiber-slope', type=float, help='inflation over the raw floor (default 1.3)')
 	p.add_argument('--fiber-offset-ms', type=float)
 	p.add_argument('--strategies', help='comma filter of strategy names to run '
@@ -834,6 +1394,10 @@ def parse_settings(argv=None):
 	p.add_argument('--converter-mode', help='default estimation mode for '
 	               'strategies without their own (default nearest_neighbor)')
 	p.add_argument('--workers', type=int, help='greedy inner-pool size')
+	p.add_argument('--arm-concurrency', type=int, dest='arm_concurrency',
+	               help='max arms running at once in parallel mode '
+	                    '(default 3 — a rolling batch sized for small '
+	                    'machines; arms beyond it queue)')
 	p.add_argument('--oracle-candidates', type=int,
 	               help='Perfect_Geolocator sources considered per target')
 	p.add_argument('--oracle-converter',
@@ -845,9 +1409,25 @@ def parse_settings(argv=None):
 	p.add_argument('--fig-name', help='output figure filename '
 	               '(default geolocator_results<tag>.pdf)')
 	p.add_argument('--seed', type=int)
-	p.add_argument('--parallel', action='store_true', default=None)
+	p.add_argument('--parallel', action='store_true', default=None,
+	               help='run arms in parallel child processes (the default; '
+	                    'each arm is single-core-bound so this uses the idle '
+	                    'cores). --serial restores one-arm-at-a-time')
+	p.add_argument('--serial', dest='parallel', action='store_false',
+	               default=None,
+	               help='run arms one at a time in this process (the '
+	                    'historical path; interleaves no output and halves '
+	                    'peak memory)')
 	p.add_argument('--no-breakdown', dest='breakdown', action='store_false',
 	               default=None, help='skip the per-region error table')
+	p.add_argument('--no-post-report', dest='post_report',
+	               action='store_false', default=None,
+	               help='skip the automatic end-of-run plateau report '
+	                    '(text + debugging figures under logs/<uid>/)')
+	p.add_argument('--report-dir', dest='report_dir',
+	               help='with --report: write figures (and any report '
+	                    'output files) under this directory instead of '
+	                    'figures/')
 	p.add_argument('--max-rtt-ms', type=float,
 	               help='drop (src,dst) pairs whose best rtt exceeds this '
 	                    'cap before sampling — paths that long are '
@@ -874,6 +1454,10 @@ def parse_settings(argv=None):
 	args = vars(p.parse_args(argv))
 
 	replot = args.pop('replot')
+	report = args.pop('report')
+	report_runs = args.pop('run')
+	report_audit = args.pop('audit')
+	report_dir = args.pop('report_dir')
 	config_path = args.pop('config')
 	config = {}
 	if config_path:
@@ -896,8 +1480,13 @@ def parse_settings(argv=None):
 			settings[name] = default
 	if isinstance(settings['budgets'], str):
 		settings['budgets'] = [int(b) for b in settings['budgets'].split(',')]
-	settings['configured'] = bool(explicit - {'seed', 'workers'})
+	settings['configured'] = bool(explicit - {'seed', 'workers',
+	                                          'post_report'})
 	settings['replot'] = replot
+	settings['report'] = report
+	settings['report_runs'] = report_runs
+	settings['report_audit'] = report_audit
+	settings['report_dir'] = report_dir
 	return settings
 
 
@@ -1335,6 +1924,7 @@ def build_configured_comparator(s):
 	GEOLOC_WORLD=<world.pkl> forces a specific snapshot."""
 	gc = Geolocator_Comparator(geolocators=[], data_source=s['data'])
 	gc.measurement_converter_mode = s['converter_mode']
+	gc.post_report = s['post_report']
 	gc.max_rtt_ms = s['max_rtt_ms']
 	world_fn = os.environ.get('GEOLOC_WORLD')
 	if world_fn:
@@ -1343,10 +1933,17 @@ def build_configured_comparator(s):
 		gc._subsampled = True
 	else:
 		gc.load_target_measurement_data()
-		gc.get_random_subsample(n=s['n_sources'], n_targets=s['n_targets'],
-		                        k_vps_per_target=s['vps_per_target'],
-		                        seed=s['seed'],
-		                        source_selection=s['source_selection'])
+		if s['sampler'] == 'diverse':
+			gc.get_diverse_subsample(
+				n_srcs=s['n_sources'], n_dsts=s['n_targets'] or 300,
+				seed=s['seed'], min_meas=s['min_meas'],
+				floor_target_km=s['floor_target_km'],
+				region_cap=s['region_cap'])
+		else:
+			gc.get_random_subsample(n=s['n_sources'], n_targets=s['n_targets'],
+			                        k_vps_per_target=s['vps_per_target'],
+			                        seed=s['seed'],
+			                        source_selection=s['source_selection'])
 		shape = _shape_name(gc.experiment_meta, s['n_sources'])
 		wfn = os.path.join(CACHE_DIR, f"world_{shape}{s['tag']}.pkl")
 		if os.path.exists(wfn):
@@ -1408,13 +2005,177 @@ def build_configured_comparator(s):
 			                            rtt_model=fiber_model,
 			                            name='greedy_phased_fiber'),
 		]
+		if s['hard_cap_slope']:
+			geolocators.append(Iterative_Greedy_Geolocator(
+				region_mode=ADDITIVE, model_refit_every=25,
+				selection='phased', max_workers=s['workers'],
+				utility_dispatch=dispatch, polish_mode=polish,
+				rtt_model=fiber_model,
+				hard_cap_slope=s['hard_cap_slope'],
+				name='greedy_phased_fiber_cap'))
+		if s['noise_model'] != 'gaussian':
+			# The one-sided-loss A/B arm: identical to greedy_phased_fiber
+			# except the constructor param (noise_model threads through
+			# regions' MAP + support scoring, both polish paths, and the
+			# hypothesis-benefit window).
+			geolocators.append(Iterative_Greedy_Geolocator(
+				region_mode=ADDITIVE, model_refit_every=25,
+				selection='phased', max_workers=s['workers'],
+				utility_dispatch=dispatch, polish_mode=polish,
+				rtt_model=fiber_model,
+				noise_model=s['noise_model'],
+				prior_strength=25.0,
+				name='greedy_phased_fiber_asym'))
+			if s['hard_cap_slope']:
+				# Composed reference: product likelihood + the legacy
+				# near-infinite cap at 1.1 on top (zero-violation check)
+				geolocators.append(Iterative_Greedy_Geolocator(
+					region_mode=ADDITIVE, model_refit_every=25,
+					selection='phased', max_workers=s['workers'],
+					utility_dispatch=dispatch, polish_mode=polish,
+					rtt_model=fiber_model,
+					noise_model=s['noise_model'],
+					hard_cap_slope=s['hard_cap_slope'],
+					name='greedy_phased_fiber_asym_cap'))
+			# STRICT product (user spec): steep 5 ms faster-than-mean
+			# side (ring localization) x a HARD uniform geodesic disk
+			# (slope-1.0 cap) — the sweep's dominant variant.
+			# prior_strength=25: the 2026-07-20 regularization grid
+			# (23 arms, 2 waves, logs/priorgrid_w*) showed a broad
+			# optimum at S 20-30 with learned variances (~-150 km mean
+			# vs the S=2 legacy shrinkage); variance caps only matter
+			# when as tight as the prior itself and don't beat this.
+			geolocators.append(Iterative_Greedy_Geolocator(
+				region_mode=ADDITIVE, model_refit_every=25,
+				selection='phased', max_workers=s['workers'],
+				utility_dispatch=dispatch, polish_mode=polish,
+				rtt_model=fiber_model,
+				noise_model=s['noise_model'],
+				below_sigma_ms=5.0,
+				hard_cap_slope=1.0,
+				prior_strength=25.0,
+				name='greedy_phased_fiber_asym_strict'))
+			# HETEROSCEDASTICITY (user spec 2026-07-20): the strict
+			# product + per-MEASUREMENT sigma (2 ms + 0.15*rtt) in the
+			# estimation rows and the bid windows — small readings
+			# carry proportionally more information; near candidates
+			# get razor elimination windows.
+			geolocators.append(Iterative_Greedy_Geolocator(
+				region_mode=ADDITIVE, model_refit_every=25,
+				selection='phased', max_workers=s['workers'],
+				utility_dispatch=dispatch, polish_mode=polish,
+				rtt_model=fiber_model,
+				noise_model=s['noise_model'],
+				below_sigma_ms=5.0,
+				hard_cap_slope=1.0,
+				prior_strength=25.0,
+				rel_sigma=0.15,
+				name='heteroscedasticity'))
+			# PROXIMITY arms (2026-11-24, --report oraclegap): all three
+			# are the heteroscedasticity arm plus constructor params.
+			#   hetero_trust   — same selection; a target whose lowest
+			#                    observed RTT is < 40 ms reports that
+			#                    VP's location (estimation fix only).
+			#   hetero_near    — + phased exploration pings the unpinged
+			#                    VP nearest the target's estimate
+			#                    instead of a uniform random pair.
+			#   hetero_descend — no auction at all: every ping is that
+			#                    nearest-to-estimate draw.
+			for nm, kw in (('hetero_trust', {}),
+			               ('hetero_near', {'explore_bias': 'nearest'}),
+			               ('hetero_descend', {'explore_bias': 'nearest',
+			                                   'explore_always': True})):
+				geolocators.append(Iterative_Greedy_Geolocator(
+					region_mode=ADDITIVE, model_refit_every=25,
+					selection='phased', max_workers=s['workers'],
+					utility_dispatch=dispatch, polish_mode=polish,
+					rtt_model=fiber_model,
+					noise_model=s['noise_model'],
+					below_sigma_ms=5.0,
+					hard_cap_slope=1.0,
+					prior_strength=25.0,
+					rel_sigma=0.15,
+					trust_rtt_ms=40.0,
+					name=nm, **kw))
+		if s['phys_uncertainty'] != 'off':
+			# The physics-uncertainty A/B arm: identical to
+			# greedy_phased_fiber except the constructor param — arms
+			# differ via this list only, never via process globals.
+			geolocators.append(Iterative_Greedy_Geolocator(
+				region_mode=ADDITIVE, model_refit_every=25,
+				selection='phased', max_workers=s['workers'],
+				utility_dispatch=dispatch, polish_mode=polish,
+				rtt_model=fiber_model,
+				phys_uncertainty=s['phys_uncertainty'],
+				name='greedy_phased_fiber_unc'))
+	if s['prior_grid']:
+		# Regularization grid over the STRICT product base (all arms
+		# identical except prior_strength / variance treatment).  Names
+		# are self-describing: strictS<σ>_v{learn,frozen,cap<ms2>}.
+		spec = s['prior_grid']
+		cross = spec.startswith('x')
+		spec = spec.lstrip('x')
+		s_part, _, v_part = spec.partition(':')
+		s_vals = [float(v) for v in s_part.split(',') if v]
+		v_vals = [v.strip() for v in v_part.split(',') if v.strip()]
+
+		def grid_arm(S, vt):
+			kw = dict(region_mode=ADDITIVE, model_refit_every=25,
+			          selection='phased', max_workers=1,
+			          utility_dispatch=dispatch, polish_mode=polish,
+			          rtt_model=fiber_model, noise_model='asymmetric',
+			          below_sigma_ms=5.0, hard_cap_slope=1.0,
+			          prior_strength=S)
+			tag_ = f'strictS{S:g}_'
+			if vt == 'learn':
+				tag_ += 'vlearn'
+			elif vt == 'frozen':
+				kw['additive_learn'] = (True, False, True, False)
+				tag_ += 'vfrozen'
+			else:
+				kw['var_cap_ms2'] = float(vt)
+				tag_ += f'vcap{float(vt):g}'
+			return Iterative_Greedy_Geolocator(name=tag_, **kw)
+
+		combos = ([(S, vt) for S in s_vals for vt in v_vals] if cross
+		          else [(S, 'learn') for S in s_vals]
+		          + [(2.0, vt) for vt in v_vals if vt != 'learn'])
+		seen_names = set()
+		grid = []
+		for S, vt in combos:
+			a = grid_arm(S, vt)
+			if a.name not in seen_names:
+				seen_names.add(a.name)
+				grid.append(a)
+		gc.geolocators = [Random_Geolocator(name='random',
+		                                    order_seed=s['seed']),
+		                  oracle] + grid
+		print(f"prior-grid: {len(grid)} arms — "
+		      f"{sorted(a.name for a in grid)}", flush=True)
+		return gc
+
 	if s['strategies']:
 		# The random floor and the oracle ceiling are ALWAYS in the set:
 		# a strategy curve without both on the same axes is
 		# uninterpretable (a --strategies filter narrows the experiment
 		# arms, never the baselines).
 		keep = set(s['strategies'].split(',')) | {'random', 'smart_perfect'}
-		geolocators = [g for g in geolocators if g.name in keep]
+	else:
+		# The standard figure is exactly four lines: the full-featured
+		# fiber greedy, its geodesic twin (identical learner/selection,
+		# 1.3x geodesic base instead of the atlas floor), and the random
+		# floor / oracle ceiling.  --phys-uncertainty adds its A/B arm
+		# as a fifth line.  The historical bare-d/100 greedy
+		# (greedy_phased) and the non-phased gaussian fiber greedy
+		# (greedy_fiber) remain available via --strategies.
+		# Standard lineup (user spec 2026-07-20): floor, ceiling, the
+		# geodesic twin, fiber product without / with the hard cap
+		# (both S=25), and the heteroscedastic arm.
+		keep = {'random', 'smart_perfect', 'greedy_phased_geo',
+		        'greedy_phased_fiber_asym',
+		        'greedy_phased_fiber_asym_strict',
+		        'heteroscedasticity'}
+	geolocators = [g for g in geolocators if g.name in keep]
 	gc.geolocators = geolocators
 	return gc
 
@@ -1422,7 +2183,13 @@ def build_configured_comparator(s):
 if __name__ == "__main__":
 	settings = parse_settings()
 	np.random.seed(settings['seed'])
-	if settings['replot']:
+	if settings['report']:
+		from geoloc_analysis import main_report
+		main_report(settings['report'], settings['report_runs'] or [],
+		            os.environ.get('GEOLOC_WORLD'),
+		            settings['report_audit'],
+		            fig_dir=settings['report_dir'])
+	elif settings['replot']:
 		replot_run(settings['replot'], settings)
 	elif settings['knob_grid']:
 		import random as _random
@@ -1434,12 +2201,18 @@ if __name__ == "__main__":
 		import random as _random
 		_random.seed(settings['seed'])
 		gc = build_configured_comparator(settings)
+		if settings['sample_only']:
+			print('sample-only: world snapshotted; meta:')
+			for k, v in gc.experiment_meta.items():
+				print(f'  {k}: {v}')
+			sys.exit(0)
 		gc.run(n_subsample=settings['n_sources'],
 		       min_budget=settings['min_budget'],
 		       max_budget=settings['max_budget'],
 		       step=settings['budget_step'],
 		       budgets=budget_grid(settings),
 		       parallel=settings['parallel'],
+		       arm_concurrency=settings['arm_concurrency'],
 		       tag=settings['tag'],
 		       fig_name=settings['fig_name'])
 		if settings['breakdown'] and gc.plot_data:

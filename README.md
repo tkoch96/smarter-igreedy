@@ -15,6 +15,12 @@ Two coupled sub-problems:
   `Iterative_Greedy_Geolocator` (greedy expected-region-reduction across a
   shared multi-target budget).
 
+**`ALGORITHM.md` is the authoritative end-to-end description of the
+current methodology** (additive EM + fiber-atlas floor + one-sided
+residual loss + phased selection), including which components are
+default vs opt-in and the key commands. This README covers the harness
+mechanics.
+
 ## Quick start
 
 ```bash
@@ -29,6 +35,14 @@ python assess_geolocators.py
 
 # a configured experiment, e.g. the fiber-vs-geodesic comparison
 python assess_geolocators.py --config configs/fiber_merged_n100.json
+
+# the standard 5-arm comparison on the pinned small world
+# (see ALGORITHM.md §9; arms run in parallel child processes by default,
+#  --serial for the memory-lean one-arm-at-a-time path)
+GEOLOC_WORLD=cache/world_100src_300dst_div4.pkl GEOLOC_BID_REFRESH=exact \
+python assess_geolocators.py --noise-model asymmetric \
+  --tag _myrun --budget-spacing log --budget-points 10 \
+  --min-budget 100 --max-budget 8000 --workers 6 --no-breakdown
 ```
 
 ## Running experiments (`assess_geolocators.py`)
@@ -72,7 +86,10 @@ python assess_geolocators.py \
 Other greedy selections (`simulate`, `info_gain`, `risk_gain`) and region
 modes (`hard_circle`, `gaussian`, `em_gaussian`, `additive`) are
 constructor settings on `Iterative_Greedy_Geolocator` — see CLAUDE.md for
-their semantics and measured trade-offs.
+their semantics and measured trade-offs.  `--noise-model asymmetric` adds
+the one-sided-loss arm (`greedy_phased_fiber_asym`, the current
+methodology — ALGORITHM.md §5): linear Laplace detours, fixed physical
+wall below the floor, applied to both estimation and utility.
 
 ### Estimation methods
 

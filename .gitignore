@@ -16,3 +16,7 @@ internet_gmaps/mesh_campaign/data/
 tests/speedups.pdf
 tests/speedup_vs_size.pdf
 tests/error_over_measurements_additive_fiber.pdf
+
+logs/
+
+internet_gmaps/traceroutes/data/

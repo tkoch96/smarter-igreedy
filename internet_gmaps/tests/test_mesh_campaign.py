@@ -80,6 +80,30 @@ class TestScheduler:
         # batching must not fabricate or drop pairs vs the flat plan
         assert all(b.credits == 3 * b.n_pairs for b in batches)
 
+    def test_densify_prefers_high_indegree_dst(self):
+        probes = synth_probes(n_cc=6, asns_per_cc=4, probes_per_group=3)
+        ids = [p["id"] for p in probes]
+        dense = ids[0]
+        sched = DiversityScheduler(
+            probes,
+            verified_dsts=set(ids),
+            dst_ok_count={dense: 500},
+            seed=11,
+        )
+        # within dense's own group the canonical dst is the dense member
+        key = (sched.by_id[dense]["cc"], sched.by_id[dense]["asn"])
+        assert sched._pick_dst(key, sched.cyc_ccasn, sched.grp_ccasn) == dense
+        # and its group is visited first by the densify ordering
+        assert sched._densify_order(sched.ccasns, sched.grp_ccasn)[0] == key
+        # densification changes concentration, not coverage: pairs are unique
+        plan = sched.plan(300)
+        keys = {(min(s, d), max(s, d)) for s, d, _ in plan}
+        assert len(keys) == len(plan)
+        # dense dst accumulates the largest planned column
+        from collections import Counter
+        cols = Counter(d for _, d, _ in plan)
+        assert cols.most_common(1)[0][0] == dense
+
     def test_failed_attempts_block_repeats_but_not_coverage(self):
         probes = synth_probes()
         pa, pb = probes[0], probes[-1]  # different countries
@@ -274,6 +298,56 @@ class TestState:
             st.strike_src(10)
         st.credit_ok(10)
         assert 10 not in st.benched_probes()
+
+
+class TestSubmitResilience:
+    """A transient network failure must not abort a day's submit loop."""
+
+    def _patch(self, monkeypatch, outcomes):
+        from mesh_campaign import atlas_api, daily
+
+        calls = []
+
+        def fake_create_ping(dst_ip, src_prbs, description, packets=3):
+            calls.append(description)
+            out = outcomes[len(calls) - 1]
+            if isinstance(out, Exception):
+                raise out
+            return out
+
+        monkeypatch.setattr(atlas_api, "create_ping", fake_create_ping)
+        monkeypatch.setattr(daily.time, "sleep", lambda *_: None)
+        monkeypatch.setattr(atlas_api, "wait_for_capacity", lambda *_a, **_k: None)
+        return daily, calls
+
+    def test_retries_transient_connection_error(self, monkeypatch):
+        import requests
+
+        daily, calls = self._patch(
+            monkeypatch,
+            [requests.exceptions.ConnectionError("Remote end closed"), (True, 4242)],
+        )
+        ok, resp = daily._create_ping_retry("10.0.0.1", [1, 2], "d")
+        assert (ok, resp) == (True, 4242)
+        assert len(calls) == 2  # failed once, succeeded on retry
+
+    def test_gives_up_after_attempts_without_raising(self, monkeypatch):
+        import requests
+
+        err = requests.exceptions.ConnectionError("down")
+        daily, calls = self._patch(monkeypatch, [err] * 4)
+        ok, resp = daily._create_ping_retry("10.0.0.1", [1], "d", attempts=4)
+        assert ok is False
+        assert "ConnectionError" in str(resp)
+        assert len(calls) == 4
+
+    def test_account_limit_is_not_retried(self, monkeypatch):
+        daily, calls = self._patch(
+            monkeypatch, [(False, {"error": "results limit reached"})] * 4
+        )
+        ok, resp = daily._create_ping_retry("10.0.0.1", [1], "d")
+        assert ok is False
+        assert len(calls) == 1  # hard limit: stop immediately, don't burn retries
 
 
 class TestRemeasure:

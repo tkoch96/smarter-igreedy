@@ -1,3 +1,11 @@
+# ============================================================================
+# EXPERIMENT & ANALYSIS POLICY (2026-07-17): every experiment runs through
+# assess_geolocators.py — arms differ ONLY via the self.geolocators list
+# (plus CLI settings when genuinely new); every post-hoc analysis runs
+# through `assess_geolocators.py --report ...` (geoloc_analysis.py).
+# Do NOT write standalone drivers or one-off analysis scripts: duplicated
+# loaders/metrics branch and drift outside unit-test coverage.
+# ============================================================================
 import math
 import os
 import numpy as np
@@ -9,6 +17,11 @@ from probabilistic_helpers import (
     gaussian_nll,
     mean_absolute_residual,
     additive_map_location,
+    ADDITIVE_WALL_SIGMA_MS,
+    ADDITIVE_PRIOR_STRENGTH,
+    ADDITIVE_PRIOR_VAR_MS2,
+    HETERO_SIGMA_FLOOR_MS,
+    hetero_var,
     AdditiveLatencyModel,
     GLOBAL_SIGMA_MS,
     GAUSSIAN_NOISE,
@@ -151,8 +164,12 @@ class FeasibleRegion:
         model: Optional[AdditiveLatencyModel] = None,
         hypothesis_size: bool = False,
         rtt_model=None,
+        hard_cap_slope: float = None,
+        below_sigma_ms: float = None,
+        rel_sigma: float = None,
     ) -> None:
         self.target_id = target_id
+        self.hard_cap_slope = hard_cap_slope
         self.mode = mode
         # Predictive RTT model: expected rtt = slope × d / KM_PER_MS.
         # hard_circle inverts it (radius = implied distance × multiplier);
@@ -168,6 +185,14 @@ class FeasibleRegion:
         # forgiving above — matches one-sided RTT overhead dynamics).
         # Ignored by hard_circle mode.
         self.noise_model = noise_model
+        # Width of the faster-than-mean side of the additive asymmetric
+        # product (None = fitted scale; fixed value = the STRICT ring-
+        # localizing variant, safe only in product with the geodesic disk)
+        self.below_sigma_ms = below_sigma_ms
+        # Heteroscedastic per-measurement sigma (None = per-node fitted
+        # variances): sigma_i = HETERO_SIGMA_FLOOR_MS + rel_sigma*rtt_i —
+        # small readings carry proportionally more information.
+        self.rel_sigma = rel_sigma
         self.radius_multiplier = radius_multiplier
         # Injected base RTT model (None = geodesic d/100, unchanged).
         self.rtt_model = rtt_model
@@ -320,12 +345,15 @@ class FeasibleRegion:
                                     noise_model=self.noise_model,
                                     model=self.model,
                                     hypothesis_size=self.hypothesis_size,
-                                    rtt_model=self.rtt_model)
+                                    rtt_model=self.rtt_model,
+                                    below_sigma_ms=self.below_sigma_ms,
+                                    rel_sigma=self.rel_sigma)
         new_region.prior_slope = self.prior_slope
         new_region.fitted_sigma_ms = self.fitted_sigma_ms
         new_region.best_guess = self.best_guess.copy()
         new_region.constraints = self.constraints.copy()
         new_region.hypotheses = list(self.hypotheses)
+        new_region.hard_cap_slope = self.hard_cap_slope
         new_region.gain_reliability = self.gain_reliability
         new_region._cached_region_size = self._cached_region_size
         return new_region
@@ -555,10 +583,13 @@ class FeasibleRegion:
     # ------------------------------------------------------------------
 
     def _additive_rows(self) -> list:
-        """(vp_loc, rtt, mean_offset, var_sum) rows for the MAP objective."""
+        """(vp_loc, rtt, mean_offset, var_sum) rows for the MAP objective.
+        Under rel_sigma the row variance is per-MEASUREMENT (scales with
+        the reading) instead of per-node."""
         t = self.target_id
         return [(vp_loc, rtt, self.model.mean_offset(src, t),
-                 self.model.var_sum(src, t))
+                 hetero_var(rtt, self.rel_sigma) if self.rel_sigma
+                 else self.model.var_sum(src, t))
                 for vp_loc, src, rtt in self.constraints]
 
     def _nn_anchor(self) -> LatLon:
@@ -580,7 +611,10 @@ class FeasibleRegion:
         estimate = additive_map_location(
             self._additive_rows(),
             [self.get_location(), self._nn_anchor()],
-            rtt_model=self.rtt_model)
+            rtt_model=self.rtt_model,
+            hard_cap_slope=self.hard_cap_slope,
+            noise_model=self.noise_model,
+            below_sigma_ms=self.below_sigma_ms)
         self.best_guess = np.array(estimate)
         self._update_hypotheses()
 
@@ -590,8 +624,9 @@ class FeasibleRegion:
         the shared offset absorbs any common distance shift, so this is
         flat along the ridge (the point) while ordinary NLL under FIXED
         offsets wrongly rejects its near end."""
-        offs, ws = [], []
+        offs, ws, geo_v = [], [], 0.0
         t = self.target_id
+        wall_w = 1.0 / (2.0 * ADDITIVE_WALL_SIGMA_MS ** 2)
         for vp_loc, src, rtt in self.constraints:
             if self.rtt_model is None:
                 base = get_distance(x, vp_loc) / KM_PER_MS
@@ -599,9 +634,46 @@ class FeasibleRegion:
                 base = self.rtt_model.base_ms(vp_loc, x)
             offs.append(rtt - base - self.model.mu_s.get(
                 src, getattr(self.model, 'prior_mu_ms', 5.0)))
-            ws.append(1.0 / self.model.var_sum(src, t))
+            ws.append(1.0 / (hetero_var(rtt, self.rel_sigma)
+                             if self.rel_sigma
+                             else self.model.var_sum(src, t)))
+            if self.noise_model == ASYMMETRIC_NOISE:
+                # (b) of the product: offset-free geodesic disk term
+                v = get_distance(x, vp_loc) / KM_PER_MS - rtt
+                if v > 0.0:
+                    geo_v += wall_w * v * v
         w = np.array(ws)
         r = np.array(offs)
+        if self.noise_model == ASYMMETRIC_NOISE:
+            # Product pricing, same shape as the MAP objective: (a)
+            # Laplace detours vs the model mean (faster-than-mean costs
+            # nothing) + (b) the offset-free geodesic wall.  The profiled
+            # offset has no closed form; score the best of three
+            # principled candidates (zero, clamped weighted mean, clamped
+            # weighted median — the Laplace M-step) rather than run a 1-D
+            # optimizer per pool point.
+            sqw = np.sqrt(w)
+            # the offset carries its own prior cost — without it the
+            # one-sided profile is degenerate (mu -> inf zeroes the loss)
+            lam = ADDITIVE_PRIOR_STRENGTH / (2.0 * ADDITIVE_PRIOR_VAR_MS2)
+            mu0 = getattr(self.model, 'prior_mu_ms', 5.0)
+
+            below_w = (1.0 / (2.0 * self.below_sigma_ms ** 2)
+                       if self.below_sigma_ms else None)
+
+            def cost(mu):
+                rr = r - mu
+                below = (rr * rr * below_w if below_w is not None
+                         else rr * rr * w / 2.0)
+                return (float(np.sum(np.where(rr > 0.0, rr * sqw, below)))
+                        + lam * (mu - mu0) ** 2)
+
+            order = np.argsort(r)
+            cum = np.cumsum(w[order])
+            med = float(r[order][np.searchsorted(cum, 0.5 * cum[-1])])
+            cands = {0.0, mu0, max(0.0, float(np.sum(w * r) / np.sum(w))),
+                     max(0.0, med)}
+            return geo_v + min(cost(mu) for mu in cands)
         mu_prof = max(0.0, float(np.sum(w * r) / np.sum(w)))
         return float(np.sum(w * (r - mu_prof) ** 2) / 2.0)
 

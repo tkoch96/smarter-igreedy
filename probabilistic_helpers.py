@@ -1,3 +1,11 @@
+# ============================================================================
+# EXPERIMENT & ANALYSIS POLICY (2026-07-17): every experiment runs through
+# assess_geolocators.py — arms differ ONLY via the self.geolocators list
+# (plus CLI settings when genuinely new); every post-hoc analysis runs
+# through `assess_geolocators.py --report ...` (geoloc_analysis.py).
+# Do NOT write standalone drivers or one-off analysis scripts: duplicated
+# loaders/metrics branch and drift outside unit-test coverage.
+# ============================================================================
 """
 Standalone helper functions for the probabilistic geolocation model.
 
@@ -563,10 +571,33 @@ class FiberFloorRtt(RttModel):
         return f
 
     def node_bases(self, vp_locs: list[LatLon]) -> np.ndarray:
-        """(len(vp_locs), n_nodes) matrix of base_ms at every node."""
-        rows = np.vstack([self._node_floor_row(self._vp_row(vp))
-                          for vp in vp_locs])
-        return self.slope * rows + self.offset_ms
+        """(len(vp_locs), n_nodes) matrix of base_ms at every node.
+        Non-finite floors (the open graph cannot route that VP-node
+        pair — stranded component, or a fully stranded VP) get the same
+        geodesic fallback base_ms/base_ms_rows use: one inf row summed
+        into the node scan would otherwise veto EVERY node and silently
+        disable snapping/land arbitration downstream."""
+        nlat, nlon = self.node_grid()
+        rows = []
+        for vp in vp_locs:
+            f = self._node_floor_row(self._vp_row(vp))
+            bad = ~np.isfinite(f)
+            if bad.any():
+                if bad.all():
+                    warned = getattr(self, '_stranded_vp_warned', None)
+                    if warned is None:
+                        warned = self._stranded_vp_warned = set()
+                    if vp not in warned:
+                        warned.add(vp)
+                        print(f"!!! node scan: VP {vp} has no finite open "
+                              f"floor to ANY graph node (stranded VP) — "
+                              f"geodesic fallback for its whole row",
+                              flush=True)
+                f = f.copy()
+                f[bad] = (haversine_grid(vp[0], vp[1], nlat[bad], nlon[bad])
+                          / KM_PER_MS)
+            rows.append(f)
+        return self.slope * np.vstack(rows) + self.offset_ms
 
     def on_infrastructure(self, loc: LatLon) -> bool:
         """Within last-mile reach of any mapped fiber node — the model's
@@ -662,6 +693,8 @@ LEARN_ALL = (True, True, True, True)  # (mu_src, var_src, mu_dst, var_dst)
 
 def fit_additive_params(residuals_by_pair: dict, n_iters: int = 8,
                         learn: tuple = LEARN_ALL,
+                        prior_strength: float = None,
+                        var_cap_ms2: float = None,
                         mu_floor_ms: float = None,
                         prior_mu_ms: float = None):
     """
@@ -684,11 +717,21 @@ def fit_additive_params(residuals_by_pair: dict, n_iters: int = 8,
     `mu_floor_ms` clamps the fitted means (None → ADDITIVE_MU_FLOOR_MS,
     default 0.0 = the historical nonnegative-overhead assumption; see the
     constant's comment for when a small negative floor is warranted).
+
+    `prior_strength` (None → ADDITIVE_PRIOR_STRENGTH global): shrinkage
+    weight in pseudo-observations for BOTH the mean and variance fits —
+    the "fiber model with small corrections" dial.  `var_cap_ms2`
+    (None = uncapped): ceiling on every fitted per-node variance —
+    inflated variances blind selection (bid windows are 2·sqrt(var_sum),
+    so 40 ms sigmas mean nothing is ever eliminated and golden pings
+    bid 0).
     """
     if mu_floor_ms is None:
         mu_floor_ms = ADDITIVE_MU_FLOOR_MS
     if prior_mu_ms is None:
         prior_mu_ms = ADDITIVE_PRIOR_MU_MS
+    if prior_strength is None:
+        prior_strength = ADDITIVE_PRIOR_STRENGTH
     learn_mu_s, learn_var_s, learn_mu_t, learn_var_t = learn
     srcs = sorted({s for s, _ in residuals_by_pair})
     dsts = sorted({t for _, t in residuals_by_pair})
@@ -703,8 +746,8 @@ def fit_additive_params(residuals_by_pair: dict, n_iters: int = 8,
     for _ in range(n_iters):
         if learn_mu_t:
             for t in dsts:
-                num = ADDITIVE_PRIOR_STRENGTH * prior_mu_ms
-                den = ADDITIVE_PRIOR_STRENGTH
+                num = prior_strength * prior_mu_ms
+                den = prior_strength
                 for s, rs in by_dst[t]:
                     for r in rs:
                         num += r - mu_s[s]
@@ -712,8 +755,8 @@ def fit_additive_params(residuals_by_pair: dict, n_iters: int = 8,
                 mu_t[t] = max(mu_floor_ms, num / den)
         if learn_mu_s:
             for s in srcs:
-                num = ADDITIVE_PRIOR_STRENGTH * prior_mu_ms
-                den = ADDITIVE_PRIOR_STRENGTH
+                num = prior_strength * prior_mu_ms
+                den = prior_strength
                 for t, rs in by_src[s]:
                     for r in rs:
                         num += r - mu_t[t]
@@ -733,28 +776,131 @@ def fit_additive_params(residuals_by_pair: dict, n_iters: int = 8,
     for _ in range(n_iters):
         if learn_var_t:
             for t in dsts:
-                num = ADDITIVE_PRIOR_STRENGTH * ADDITIVE_PRIOR_VAR_MS2
-                den = ADDITIVE_PRIOR_STRENGTH
+                num = prior_strength * ADDITIVE_PRIOR_VAR_MS2
+                den = prior_strength
                 for s, _ in by_dst[t]:
                     num += max(0.0, pair_var[(s, t)] - var_s[s])
                     den += 1.0
-                var_t[t] = max(ADDITIVE_VAR_FLOOR_MS2, num / den)
+                v = max(ADDITIVE_VAR_FLOOR_MS2, num / den)
+                var_t[t] = min(v, var_cap_ms2) if var_cap_ms2 else v
         if learn_var_s:
             for s in srcs:
-                num = ADDITIVE_PRIOR_STRENGTH * ADDITIVE_PRIOR_VAR_MS2
-                den = ADDITIVE_PRIOR_STRENGTH
+                num = prior_strength * ADDITIVE_PRIOR_VAR_MS2
+                den = prior_strength
                 for t, _ in by_src[s]:
                     num += max(0.0, pair_var[(s, t)] - var_t[t])
                     den += 1.0
-                var_s[s] = max(ADDITIVE_VAR_FLOOR_MS2, num / den)
+                v = max(ADDITIVE_VAR_FLOOR_MS2, num / den)
+                var_s[s] = min(v, var_cap_ms2) if var_cap_ms2 else v
         if not (learn_var_s or learn_var_t):
             break
 
     return mu_s, var_s, mu_t, var_t
 
 
+HARD_CAP_WEIGHT = 10.0   # per ms² — ~10⁴× a typical gaussian residual
+                          # weight (1/(2·var_sum) ≈ 0.0002-0.001): an
+                          # effectively hard wall that still gives
+                          # Nelder-Mead gradient, and degrades gracefully
+                          # (least-violating point) if caps ever conflict.
+
+
+# Heteroscedastic per-MEASUREMENT sigma (user spec 2026-07-20): detour
+# noise accumulates along the path, so a reading's information content
+# scales inversely with its magnitude — sigma_i = FLOOR + rel * rtt_i.
+# Equivalent to treating the routing-overhead MULTIPLIER as uncertain
+# (rtt = m*floor, m ~ (1.3, sigma_m^2) => spread proportional to path).
+# A 30 ms reading gets ~+/-6 ms (tight ring, tons of information); a
+# 150 ms reading ~+/-25 ms (loose ring, some information — never zero,
+# never equal).  The floor keeps sub-ms readings finite (the geodesic
+# disk already handles that end).  Enabled per-arm via rel_sigma.
+HETERO_SIGMA_FLOOR_MS = 2.0
+
+
+def hetero_var(rtt_ms: float, rel_sigma: float) -> float:
+    """Per-measurement variance under the heteroscedastic model."""
+    s = HETERO_SIGMA_FLOOR_MS + rel_sigma * rtt_ms
+    return s * s
+
+
+# Width of the geodesic-disk factor's softened edge (measurement-jitter
+# scale).  2 ms measured best on the real 300-target sweep
+# (tests/plot_asymmetric_offset_sweep.py): matches the mean-anchored
+# variant's best-case error while holding ZERO >5 ms physics violations
+# at every offset-inflation level; 5 ms let ~30 accumulated Laplace
+# detour pulls bend the wall by up to ~20 ms.
+ADDITIVE_WALL_SIGMA_MS = 2.0
+
+# ---------------------------------------------------------------------------
+# Land constraint for graph snapping (user spec 2026-07-20): targets are
+# hosts, hosts live on land — submarine-cable nodes (mid-ocean spans,
+# e.g. under the Gulf of Alaska) must not win the node search or the
+# candidate arbitration.  A node/point is admissible if it is on land or
+# within ~50 km of land (coastal slack for the 1 km mask + offshore
+# infrastructure).  Uses global_land_mask; if absent, degrades loudly to
+# no filtering.  Kill switch: GEOLOC_LAND_SNAP=0.
+# ---------------------------------------------------------------------------
+LAND_SNAP = os.environ.get('GEOLOC_LAND_SNAP', '1') == '1'
+LAND_SLACK_DEG = 0.45          # ~50 km
+_LAND_MASK_CACHE: dict = {}
+_LAND_WARNED = [False]
+
+
+def _near_land_mask(nlat, nlon):
+    """Boolean mask over node arrays: on land or within ~50 km of it.
+    Cached per node grid; None if global_land_mask is unavailable."""
+    try:
+        from global_land_mask import globe
+    except ImportError:
+        if not _LAND_WARNED[0]:
+            _LAND_WARNED[0] = True
+            print("!!! global_land_mask not installed — land snapping "
+                  "DISABLED (estimates may sit on submarine spans)",
+                  flush=True)
+        return None
+    key = (len(nlat), float(nlat[0]), float(nlon[0]), float(nlat[-1]))
+    m = _LAND_MASK_CACHE.get(key)
+    if m is None:
+        la = np.clip(np.asarray(nlat, dtype=float), -89.99, 89.99)
+        lo = np.asarray(nlon, dtype=float)
+        m = globe.is_land(la, lo)
+        d = LAND_SLACK_DEG
+        for dla, dlo in ((d, 0), (-d, 0), (0, d), (0, -d),
+                         (d * .7, d * .7), (d * .7, -d * .7),
+                         (-d * .7, d * .7), (-d * .7, -d * .7)):
+            m = m | globe.is_land(np.clip(la + dla, -89.99, 89.99),
+                                  ((lo + dlo + 180.0) % 360.0) - 180.0)
+        _LAND_MASK_CACHE[key] = m
+    return m
+
+
+def near_land(lat: float, lon: float) -> bool:
+    """Point version of the ~50 km-of-land admissibility test (uncached
+    — the grid cache is only for node arrays).  True (permissive) when
+    the mask package is unavailable."""
+    try:
+        from global_land_mask import globe
+    except ImportError:
+        return True
+    la = min(max(lat, -89.99), 89.99)
+    if globe.is_land(la, lon):
+        return True
+    d = LAND_SLACK_DEG
+    for dla, dlo in ((d, 0), (-d, 0), (0, d), (0, -d),
+                     (d * .7, d * .7), (d * .7, -d * .7),
+                     (-d * .7, d * .7), (-d * .7, -d * .7)):
+        if globe.is_land(min(max(la + dla, -89.99), 89.99),
+                         ((lon + dlo + 180.0) % 360.0) - 180.0):
+            return True
+    return False
+
+
 def additive_map_location(constraint_rows: list, starts: list[LatLon],
-                          rtt_model: 'RttModel' = None) -> LatLon:
+                          rtt_model: 'RttModel' = None,
+                          hard_cap_slope: float = None,
+                          noise_model: str = GAUSSIAN_NOISE,
+                          wall_sigma_ms: float = ADDITIVE_WALL_SIGMA_MS,
+                          below_sigma_ms: float = None) -> LatLon:
     """
     MAP location under the additive model.  constraint_rows are
     (vp_loc, rtt_ms, mean_offset_ms, var_sum_ms2) — expected rtt =
@@ -773,25 +919,98 @@ def additive_map_location(constraint_rows: list, starts: list[LatLon],
     an off-infrastructure winner (where base_ms is the unfalsifiable
     geodesic fallback — how estimates used to end up mid-Pacific) is
     rejected in favor of the best on-infrastructure candidate.
+
+    noise_model (default GAUSSIAN_NOISE — bit-exact legacy):
+    ASYMMETRIC_NOISE is a PRODUCT likelihood per measurement (user spec
+    2026-07-19):
+      (a) one-sided ranking vs the MODEL MEAN (base + learned offsets):
+          detours (r >= 0) cost LINEAR Laplace r/sigma_fit — bounded
+          influence, a pile of detoured far readings cannot outvote one
+          clean near reading; readings FASTER than the mean cost a
+          GENTLE gaussian at the FITTED scale — a lucky path is mildly
+          surprising, never a physics verdict (and without any
+          below-mean curvature the likelihood plateaus and the MAP is
+          set-valued — measured as wandering estimates in unit tests).
+      (b) a near-uniform disk anchored at RAW GEODESIC physics (slope
+          1.0, NO fiber model, NO learned offsets): zero inside
+          d <= rtt*KM_PER_MS, quadratic wall of width `wall_sigma_ms`
+          outside — "the target is DEFINITELY within this circle, but
+          may be closer".  Offsets must never move this anchor: the
+          measured Bekasi/Tokyo failures came from a wall anchored at
+          the model mean, which the learned offsets + the atlas's
+          floor over-predictions dragged above reality, walling the
+          TRUTH (pinned in test_asymmetric_additive.py).
+    The wall width is a fixed physical constant (measurement jitter),
+    deliberately NOT the fitted variance, and steep-but-FINITE so
+    optimizers can climb back in and artifact readings degrade loudly
+    instead of zeroing the whole map.
     """
     from scipy.optimize import minimize
 
+    if noise_model == GAUSSIAN_NOISE:
+        def res_loss(r, var):
+            return r * r / (2.0 * var)
+    elif noise_model == ASYMMETRIC_NOISE:
+        # below_sigma_ms: width of the faster-than-mean side.  None =
+        # the fitted scale (gentle: model-mean miscalibration is cheap).
+        # A FIXED small value (e.g. 5 ms) is the STRICT variant — strong
+        # ring localization ("readings rarely beat expectation"), safe
+        # only in PRODUCT with the geodesic disk, which bounds the
+        # damage when the mean over-predicts (the measured sweep:
+        # strict-in-disk dominates both the mean-anchored v1 and the
+        # soft-below v2 at nearly every offset-inflation level).
+        b2s2 = (2.0 * below_sigma_ms * below_sigma_ms
+                if below_sigma_ms else None)
+
+        def res_loss(r, var):
+            if r > 0.0:
+                return r / math.sqrt(var)
+            return r * r / (b2s2 if b2s2 else 2.0 * var)
+    else:
+        raise ValueError(
+            f"noise_model {noise_model!r} not supported in the additive path")
+
+    # Geodesic disk terms — both are "no measurement's target may sit
+    # farther than rtt*KM_PER_MS/slope km GEODESIC from the VP".
+    # Geodesic (not the fiber floor) on purpose — a hard constraint must
+    # be unimpeachable; the atlas carries 2-3% imperfections, physics
+    # does not.  One-sided: detours cost nothing here.
+    #   hard cap  (opt-in): slope 1.1, ~infinite weight (legacy sledgehammer)
+    #   asym wall (part b): slope 1.0, principled 1/(2*sigma_wall^2) weight
+    caps = []
+    if hard_cap_slope:
+        caps.append((hard_cap_slope, HARD_CAP_WEIGHT))
+    if noise_model == ASYMMETRIC_NOISE:
+        caps.append((1.0, 1.0 / (2.0 * wall_sigma_ms * wall_sigma_ms)))
+
+    def cap_pen(x):
+        if not caps:
+            return 0.0
+        total = 0.0
+        for vp_loc, rtt, _mo, _vs in constraint_rows:
+            d_ms = get_distance((x[0], x[1]), vp_loc) / KM_PER_MS
+            for slope, weight in caps:
+                v = slope * d_ms - rtt
+                if v > 0.0:
+                    total += weight * v * v
+        return total
+
     if rtt_model is None:
         def nll(x):
-            total = 0.0
+            total = cap_pen(x)
             for vp_loc, rtt, mean_off, var_sum in constraint_rows:
                 r = rtt - get_distance((x[0], x[1]), vp_loc) / KM_PER_MS - mean_off
-                total += r * r / (2.0 * var_sum)
+                total += res_loss(r, var_sum)
             return total
     else:
         row_vps = [row[0] for row in constraint_rows]
 
         def nll(x):
             bases = rtt_model.base_ms_rows(row_vps, (x[0], x[1]))
-            total = 0.0
+            total = cap_pen(x)
             for (vp_loc, rtt, mean_off, var_sum), base in zip(constraint_rows, bases):
                 r = rtt - base - mean_off
-                total += r * r / (2.0 * var_sum)
+                total += res_loss(r, var_sum)
             return total
 
     node_candidates: list[LatLon] = []
@@ -808,12 +1027,43 @@ def additive_map_location(constraint_rows: list, starts: list[LatLon],
         offs = np.array([row[2] for row in constraint_rows])[:, None]
         vars_ = np.array([row[3] for row in constraint_rows])[:, None]
         R = rtts - B - offs
-        cost = np.where(np.isfinite(R), R * R / (2.0 * vars_), np.inf).sum(axis=0)
+        if noise_model == ASYMMETRIC_NOISE:
+            below = (2.0 * below_sigma_ms ** 2 if below_sigma_ms
+                     else 2.0 * vars_)
+            with np.errstate(invalid='ignore'):
+                per = np.where(R > 0.0, R / np.sqrt(vars_),
+                               R * R / below)
+        else:
+            per = R * R / (2.0 * vars_)
+        cost = np.where(np.isfinite(R), per, np.inf).sum(axis=0)
         nlat, nlon = rtt_model.node_grid()
+        if caps:
+            for (vp_loc, rtt, _mo, _vs) in constraint_rows:
+                d_ms = (haversine_grid(vp_loc[0], vp_loc[1], nlat, nlon)
+                        / KM_PER_MS)
+                for slope, weight in caps:
+                    v = slope * d_ms - rtt
+                    cost = cost + weight * np.square(np.clip(v, 0.0, None))
+        if LAND_SNAP:
+            # exclude submarine-span nodes: hosts live on land (or
+            # within ~50 km of it).  Degrades to unfiltered if the
+            # mask package is missing or would empty the grid.
+            lm = _near_land_mask(nlat, nlon)
+            if lm is not None and lm.any():
+                cost = np.where(lm, cost, np.inf)
         k = min(NODE_SEARCH_TOP_K, len(cost))
         for i in np.argpartition(cost, k - 1)[:k]:
             if np.isfinite(cost[i]):
                 node_candidates.append((float(nlat[i]), float(nlon[i])))
+        if not node_candidates:
+            # every node went inf — snapping AND the land arbitration
+            # below are inert for this call (best_oninfra stays None).
+            # This is the silent-degrade edge that hid the stranded-VP
+            # bug; keep it loud.
+            print("!!! node scan: 0 finite candidates over "
+                  f"{len(cost)} nodes ({len(constraint_rows)} rows) — "
+                  "snapping/land arbitration disabled for this estimate",
+                  flush=True)
 
     best, best_val = None, float('inf')
     best_oninfra, best_oninfra_val = None, float('inf')
@@ -825,9 +1075,11 @@ def additive_map_location(constraint_rows: list, starts: list[LatLon],
             best, best_val = pt, val
         if use_nodes and val < best_oninfra_val:
             p = _normalize_latlon(float(pt[0]), float(pt[1]))
-            if rtt_model.on_infrastructure(p):
+            if rtt_model.on_infrastructure(p) and (
+                    not LAND_SNAP or near_land(p[0], p[1])):
                 best_oninfra, best_oninfra_val = pt, val
     # raw node candidates compete directly, rescored under the policy base
+    # (already land-filtered above when LAND_SNAP)
     for p in node_candidates:
         val = float(nll(np.array(p)))
         if val < best_val:
@@ -837,10 +1089,11 @@ def additive_map_location(constraint_rows: list, starts: list[LatLon],
 
     if use_nodes and best_oninfra is not None:
         chosen = _normalize_latlon(float(best[0]), float(best[1]))
-        if not rtt_model.on_infrastructure(chosen):
+        if not rtt_model.on_infrastructure(chosen) or (
+                LAND_SNAP and not near_land(chosen[0], chosen[1])):
             # the free-search winner lives in the geodesic-fallback zone
-            # (unfalsifiable terrain) — take the best answer the model can
-            # actually speak for
+            # (unfalsifiable terrain) or on a submarine span (hosts live
+            # on land) — take the best answer the model can speak for
             best = best_oninfra
     return _normalize_latlon(float(best[0]), float(best[1]))
 
@@ -850,7 +1103,13 @@ def additive_batch_em(rtts_by_pair: dict, vp_locs: dict,
                       learn: tuple = LEARN_ALL,
                       prev_estimates: dict = None,
                       only_targets: set = None,
-                      extra_starts: dict = None):
+                      extra_starts: dict = None,
+                      hard_cap_slope: float = None,
+                      noise_model: str = GAUSSIAN_NOISE,
+                      below_sigma_ms: float = None,
+                      prior_strength: float = None,
+                      var_cap_ms2: float = None,
+                      rel_sigma: float = None):
     """
     Fresh batch fit of the additive model: params-first alternation from
     NN-anchored location inits (both paid-for pitfalls baked in — never
@@ -926,19 +1185,25 @@ def additive_batch_em(rtts_by_pair: dict, vp_locs: dict,
             (s, t): [r - base(s, t) for r in rs]
             for (s, t), rs in pairs.items()
         }
-        mu_s, var_s, mu_t, var_t = fit_additive_params(residuals, learn=learn,
-                                                       prior_mu_ms=prior_mu)
+        mu_s, var_s, mu_t, var_t = fit_additive_params(
+            residuals, learn=learn, prior_mu_ms=prior_mu,
+            prior_strength=prior_strength, var_cap_ms2=var_cap_ms2)
         for t in estimates:
             if t not in reopt:
                 continue
-            rows = [(vp_locs[s], r, mu_s[s] + mu_t[t], var_s[s] + var_t[t])
+            rows = [(vp_locs[s], r, mu_s[s] + mu_t[t],
+                     hetero_var(r, rel_sigma) if rel_sigma
+                     else var_s[s] + var_t[t])
                     for (s, t2), rs in pairs.items() if t2 == t
                     for r in rs]
             starts = [estimates[t], nn_est[t]]
             if extra_starts and t in extra_starts:
                 starts.append(tuple(extra_starts[t]))
             estimates[t] = additive_map_location(rows, starts,
-                                                 rtt_model=rtt_model)
+                                                 hard_cap_slope=hard_cap_slope,
+                                                 rtt_model=rtt_model,
+                                                 noise_model=noise_model,
+                                                 below_sigma_ms=below_sigma_ms)
 
     if extra_starts:
         # Basin arbitration.  The alternation is params-first: offsets are
@@ -965,8 +1230,27 @@ def additive_batch_em(rtts_by_pair: dict, vp_locs: dict,
                 num += r - b - mu_s[s]
                 den += 1.0
             mu = max(ADDITIVE_MU_FLOOR_MS, num / den)
-            nll = sum((e - mu_s[s] - mu) ** 2 / (2.0 * (var_s[s] + var_t[t]))
-                      for s, e in res)
+            if noise_model == ASYMMETRIC_NOISE:
+                # same product pricing as the location step — basins must
+                # be judged by the objective that formed them: Laplace
+                # detours vs the model mean + the offset-free geodesic wall
+                wall_w = 1.0 / (2.0 * ADDITIVE_WALL_SIGMA_MS ** 2)
+                b2s2 = (2.0 * below_sigma_ms ** 2 if below_sigma_ms
+                        else None)
+                nll = 0.0
+                for (s, rtt_raw), (_s2, e) in zip(rows, res):
+                    v = (hetero_var(rtt_raw, rel_sigma) if rel_sigma
+                         else var_s[s] + var_t[t])
+                    rr = e - mu_s[s] - mu
+                    nll += (rr / math.sqrt(v) if rr > 0.0
+                            else rr * rr / (b2s2 or 2.0 * v))
+                for s, r in rows:
+                    v = get_distance(vp_locs[s], loc) / KM_PER_MS - r
+                    if v > 0.0:
+                        nll += wall_w * v * v
+            else:
+                nll = sum((e - mu_s[s] - mu) ** 2 / (2.0 * (var_s[s] + var_t[t]))
+                          for s, e in res)
             nll += (ADDITIVE_PRIOR_STRENGTH * (mu - prior_mu) ** 2
                     / (2.0 * var_t[t]))
             return nll, mu
@@ -1007,13 +1291,19 @@ class AdditiveLatencyModel:
     """
 
     def __init__(self, rtt_model: 'RttModel' = None,
-                 learn: tuple = LEARN_ALL) -> None:
+                 learn: tuple = LEARN_ALL,
+                 prior_strength: float = None,
+                 var_cap_ms2: float = None) -> None:
         self.rtt_model = rtt_model
         # Per-base-model prior mean (production fiber = 0: trust the atlas)
         self.prior_mu_ms = _prior_mu_for(rtt_model)
         # (mu_src, var_src, mu_dst, var_dst) ablation mask — frozen
         # families stay at their prior constants across refits.
         self.learn = learn
+        # Shrinkage strength / variance ceiling (None = globals/uncapped);
+        # constructor params so grid arms can differ within one run.
+        self.prior_strength = prior_strength
+        self.var_cap_ms2 = var_cap_ms2
         self.rtts_by_pair: dict[tuple[str, str], list[float]] = {}
         self.mu_s: dict[str, float] = {}
         self.var_s: dict[str, float] = {}
@@ -1040,7 +1330,9 @@ class AdditiveLatencyModel:
         if residuals:
             self.mu_s, self.var_s, self.mu_t, self.var_t = \
                 fit_additive_params(residuals, learn=self.learn,
-                                    prior_mu_ms=self.prior_mu_ms)
+                                    prior_mu_ms=self.prior_mu_ms,
+                                    prior_strength=self.prior_strength,
+                                    var_cap_ms2=self.var_cap_ms2)
 
     def mean_offset(self, src: str, dst: str) -> float:
         return (self.mu_s.get(src, self.prior_mu_ms)

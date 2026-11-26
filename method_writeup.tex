@@ -1,0 +1,359 @@
+\documentclass[11pt]{article}
+\usepackage[margin=1.1in]{geometry}
+\usepackage{parskip}
+\usepackage{amsmath}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\title{SCULPTOR-igreedy: Budget-Aware IP Geolocation\\
+       on a Map of the World's Fiber}
+\author{}
+\date{July 2026}
+
+\begin{document}
+\maketitle
+
+\section{The problem}
+
+We are given a set of \emph{vantage points} (VPs) --- measurement hosts
+with known locations, like RIPE Atlas probes --- and a set of
+\emph{targets}: hosts whose locations we want to find. For some
+(VP, target) pairs we can measure a round-trip time (RTT, ``ping
+time''). Measurements are not free: we have a fixed \emph{budget} of
+pings to spend across all targets, far fewer than ``ping everything
+from everywhere.'' The algorithm must decide, ping by ping, which
+measurement to take next, and turn the readings it has into a location
+estimate for every target.
+
+Accuracy is scored as the great-circle distance between each estimate
+and the target's true location, reported at a series of budget
+checkpoints (so we can see how accuracy improves as budget grows).
+
+\section{The three ideas behind the algorithm}
+
+\textbf{Idea 1: use a map of real fiber, not abstract geometry.}
+Internet traffic travels through actual fiber-optic cables, which
+follow real geography: they run along roads, under specific oceans,
+and land at specific coastal stations. We built a world fiber map (the
+``atlas'') from public cable and terrestrial-link data, plus a set of
+routing-realism rules validated against roughly a million measured
+pairs (for example: through-traffic does not cross certain countries,
+and small relay islands really do carry transit). From this map we can
+compute, for any VP and any spot on Earth, the \emph{fastest
+physically plausible RTT} --- the ``floor.'' A measured reading is then
+interpreted relative to that floor rather than relative to
+straight-line distance.
+
+\textbf{Idea 2: ping times are one-sided.} A reading can be
+\emph{slower} than the floor (congestion, detours, slow home routers
+--- all common), but it can essentially never be \emph{faster} than
+physics allows. The algorithm therefore treats the two directions
+completely differently:
+\begin{itemize}
+  \item A slower-than-expected reading is treated gently: it counts a
+        little against a candidate location, in proportion to how much
+        slower it is, but many slow readings can never outvote one
+        clean, fast reading. (Older, symmetric treatments got this
+        wrong: a pile of detoured readings from far away could drag an
+        estimate thousands of kilometers from a target that one nearby
+        VP had already pinned down.)
+  \item A reading that would require the target to be \emph{farther
+        than light in fiber can travel in that time} is treated as
+        (nearly) impossible. Every reading of $r$ milliseconds draws a
+        hard circle of radius $r \times 100$\,km around its VP: the
+        target must be inside. The estimate must live inside
+        \emph{every} such circle.
+\end{itemize}
+The current best variant (``strict'') adds one more one-sided rule:
+readings rarely beat the model's expectation by much, so a candidate
+location that predicts a much larger RTT than what was actually
+measured is also penalized firmly. This sharpens estimates near the
+truth, and it is safe only because the hard circles bound the damage
+when the model's expectation is itself off.
+
+\textbf{Idea 3: spend the budget where it is expected to help.}
+Rather than pinging every target equally, the algorithm runs a
+continuous ``auction'': every target estimates how much a specific next
+ping would narrow down its location, and the most promising ping in
+the whole system is taken next.
+
+\section{The algorithm, step by step}
+
+\begin{enumerate}
+  \item \textbf{Seed.} Give every target one ping first, so no target
+        is invisible.
+  \item \textbf{Maintain candidate places.} For each target, keep a
+        short list (up to eight) of plausible places it could be,
+        given the readings so far --- the current best estimate plus
+        alternative spots that explain the data almost as well.
+  \item \textbf{Auction the next ping.} For each target and each
+        as-yet-unused VP, ask: ``if we pinged from there, how many of
+        this target's candidate places would the reading rule out?''
+        The target whose best prospective ping promises the largest
+        narrowing wins, and that ping is taken. After every model
+        update, all standing offers are recomputed from scratch, so no
+        target is left behind because of a stale valuation.
+  \item \textbf{Learn per-host corrections.} Every host adds its own
+        roughly constant overhead to every reading (its access network,
+        its last mile). Every 25 pings, the algorithm re-estimates a
+        small additive correction for each VP and each target from the
+        readings themselves. The corrections are deliberately kept on a
+        short leash: a correction only grows once there is enough
+        evidence (roughly 25 readings' worth), so a few weird readings
+        cannot poison a host's profile. The model of a reading is
+        simply: \emph{fiber floor + source overhead + target overhead}.
+  \item \textbf{Re-estimate locations.} With updated corrections, each
+        touched target's location is re-fit: find the spot that best
+        explains all its readings under the one-sided rules above.
+        Two constraints anchor this search in reality:
+        \begin{itemize}
+          \item \textbf{Snap to the fiber map.} Every node of the fiber
+                atlas is scored as a candidate location in one sweep
+                (about 30{,}000 points worldwide), and an answer on
+                mapped infrastructure is preferred over a free-floating
+                one. Away from mapped fiber the model has nothing
+                specific to say, and free-floating answers used to
+                drift into open ocean.
+          \item \textbf{Snap to land.} Targets are computers, and
+                computers sit on land --- not on a submarine cable in
+                the mid-Pacific. Using a global land/water map, any
+                candidate that is not on land (or within about 50\,km
+                of a coast) is excluded, and a winning estimate that
+                ends up in open water is replaced by the best
+                on-land, on-fiber candidate.
+        \end{itemize}
+  \item \textbf{Switch to exploration when promises dry up.} When no
+        target can promise a meaningful narrowing, the next pings go to
+        unmeasured (VP, target) pairs instead --- surprises there
+        (an unexpectedly fast reading) revive the auction. The switch
+        is not permanent; real bids take over again whenever they
+        reappear.
+  \item \textbf{Polish at checkpoints.} At every budget checkpoint,
+        re-fit everything from scratch (corrections first, then all
+        locations) and hand those polished estimates to scoring.
+  \item \textbf{Safety rail.} Independently of everything above, every
+        estimate is checked against every reading at every checkpoint:
+        an estimate farther from a VP than that VP's reading allows is
+        physically impossible and is flagged loudly.
+\end{enumerate}
+
+\section{The same algorithm, precisely}
+
+This section restates the core of the method in mathematical form.
+Every symbol is also described in words.
+
+\subsection{Model of a reading}
+
+Let target $t$ have unknown location $x$ (a latitude/longitude pair),
+and let measurement $i$ be a reading of $m_i$ milliseconds from vantage
+point $v_i$. The model of that reading is
+\begin{equation*}
+  m_i \;\approx\; b_{v_i}(x) \;+\; \mu_{v_i} \;+\; \mu_t ,
+\end{equation*}
+where $b_{v_i}(x)$ is the \emph{floor}: the fastest plausible RTT from
+$v_i$ to the point $x$ ($1.3\times$ the fiber-atlas shortest path for
+the fiber arms; $1.3\times$ great-circle time for the geometric twin),
+and $\mu_{v_i}, \mu_t \ge 0$ are the learned per-host overhead
+corrections (each host's access network adds its own roughly constant
+delay). The \emph{residual} of measurement $i$ at a candidate location
+$x$ is what the model cannot explain:
+\begin{equation*}
+  r_i(x) \;=\; m_i \;-\; b_{v_i}(x) \;-\; \mu_{v_i} \;-\; \mu_t .
+\end{equation*}
+
+\subsection{Noise model: one-sided, and noisier for longer paths}
+
+Each measurement carries a scale $\sigma_i$ (in ms) saying how far a
+reading typically strays from the model. Two choices are implemented:
+\begin{itemize}
+  \item \textbf{Per-host:} $\sigma_i^2 = \sigma_{v_i}^2 + \sigma_t^2$,
+        the learned noise levels of the two endpoints.
+  \item \textbf{Heteroscedastic} (the current champion arm): detour
+        noise accumulates along the path, so longer readings are less
+        precise:
+        \begin{equation*}
+          \sigma_i \;=\; \sigma_0 + \rho\, m_i ,
+          \qquad \sigma_0 = 2\text{ ms},\;\; \rho = 0.15 .
+        \end{equation*}
+        A 30\,ms reading is trusted to about $\pm 6$\,ms (a tight,
+        information-rich ring); a 150\,ms reading only to about
+        $\pm 25$\,ms. The same scale is used when valuing prospective
+        pings: a candidate VP predicted to read 5\,ms gets a razor-thin
+        elimination window (and therefore a big bid), one predicted at
+        250\,ms a loose window.
+\end{itemize}
+The cost of a residual is deliberately \emph{asymmetric}:
+\begin{equation*}
+  \ell_i(r) \;=\;
+  \begin{cases}
+    \dfrac{r}{\sigma_i} & r \ge 0
+      \quad\text{(a detour: cheap, and only linear, so a pile of}\\[-2pt]
+      & \quad\text{ detoured readings cannot outvote one clean one)}\\[6pt]
+    \dfrac{r^2}{2\beta^2} & r < 0
+      \quad\text{(faster than the model expects: suspicious)} .
+  \end{cases}
+\end{equation*}
+In the \emph{strict} variant $\beta$ is a fixed 5\,ms rather than the
+fitted $\sigma_i$ --- ``readings rarely beat the expectation'' --- which
+localizes the estimate onto tight rings. That stiffness is only safe in
+combination with the hard geometric disk below, which bounds the damage
+when the model's expectation is itself too high.
+
+\subsection{The hard physics disk}
+
+Independently of the model, light in fiber covers at most
+$c = 100$\,km per ms of RTT. So measurement $i$ confines the target to
+a disk of radius $c\,m_i$ around $v_i$, using plain great-circle
+distance $d_i(x)$ and \emph{no} model corrections (a hard constraint
+must be unimpeachable). The overshoot
+$g_i(x) = \max\!\bigl(0,\; d_i(x)/c - m_i\bigr)$ is charged
+\begin{equation*}
+  w\, g_i(x)^2 ,
+  \qquad
+  w \;=\; W + \frac{1}{2\sigma_{\mathrm{wall}}^2},
+  \qquad
+  \sigma_{\mathrm{wall}} = 2\text{ ms},\;\; W = 10\ \mathrm{ms}^{-2},
+\end{equation*}
+i.e.\ a wall that is essentially forbidden yet finite, so an optimizer
+that starts outside can climb back in, and a rare corrupted reading
+degrades the answer loudly instead of zeroing out the whole map.
+
+\subsection{The objective minimized at each location step}
+
+Whenever a target's location is (re-)estimated, the algorithm solves
+\begin{equation*}
+  \hat{x}_t \;=\; \arg\min_{x}\; J_t(x),
+  \qquad
+  J_t(x) \;=\; \sum_{i \in \text{meas}(t)} \Bigl[\, \ell_i\bigl(r_i(x)\bigr)
+        \;+\; w\, g_i(x)^2 \,\Bigr].
+\end{equation*}
+$J_t$ is not smooth and has multiple valleys (rings intersect in two
+places), so no gradient method is used. Instead:
+\begin{enumerate}
+  \item \textbf{Global scan over the fiber map:} $J_t$ is evaluated at
+        every node of the fiber atlas (about 30{,}000 points) in one
+        vectorized pass. Nodes not on land (nor within $\sim$50\,km of
+        a coast) are excluded here --- targets are computers, and
+        computers sit on land.
+  \item \textbf{Local refinement with Nelder--Mead:} the derivative-free
+        simplex method is started from several points --- the previous
+        estimate, the location of the fastest-responding VP, and the
+        best surviving atlas node --- and the lowest minimum wins.
+  \item \textbf{Arbitration:} if the free-floating winner lies off the
+        mapped infrastructure (where $b$ falls back to unfalsifiable
+        geometry) or in open water, it is replaced by the best on-land,
+        on-fiber candidate.
+\end{enumerate}
+
+\subsection{Learning the corrections}
+
+Every 25 pings \emph{system-wide} (a cadence chosen for speed --- the
+re-fit and the full re-auction that follows it run $25\times$ less
+often than they would per ping), all host corrections are re-fit in
+closed form from \emph{all} residuals accumulated since the start of
+the run --- not a sliding window, so no single host's recent bad batch
+can own a re-fit --- shrunk toward a prior: for host $a$ with $n_a$
+attributed residuals $\{r_j\}$,
+\begin{equation*}
+  \hat{\mu}_a \;=\; \frac{S\,\mu_{\mathrm{prior}} + \sum_j r_j}{S + n_a},
+  \qquad \hat{\mu}_a \leftarrow \max(\hat{\mu}_a, 0),
+\end{equation*}
+and analogously for the noise levels $\sigma_a^2$. The prior strength
+$S = 25$ means ``the prior is worth 25 readings'': a handful of odd
+readings cannot rewrite a host's profile (measured broad optimum
+$S\!\approx\!20$--$30$). Crucially, after each ping the corrections are
+updated \emph{before} the pinged target's location --- the other order
+lets a location absorb a host's overhead into distance and corrupts
+both.
+
+\subsection{Valuing the next ping}
+
+Each target keeps a support set $H_t$ of up to 8 hypothesis locations
+that explain its readings nearly as well as the best one. For a
+prospective ping from VP $v$, and each hypothesis $h \in H_t$ taken as
+``what if the truth is $h$'': predict the reading, and count which other
+hypotheses that reading would rule out (a hypothesis survives if its
+predicted reading differs by less than its window; under
+heteroscedasticity the window is $2(\sigma_0 + \rho\,\cdot$ predicted
+reading$)$). The benefit of $(t,v)$ under $h$ is the drop in the
+support's diameter; the bid is the 25th percentile of benefits over
+$h \in H_t$ (pessimistic on purpose). The system-wide highest bid is
+pinged next; when the top bid falls below 50\,km, pings go to unpinged
+pairs instead. All bids are recomputed after every refit and every
+checkpoint polish.
+
+\begin{algorithm}[t]
+\caption{SCULPTOR-igreedy (one run at ping budget $B$)}
+\begin{algorithmic}[1]
+\State ping every target once; initialize $\mu \equiv 5$ ms,
+       hypothesis supports $H_t$
+\For{$k = 1, \dots, B - |T|$}
+  \If{$\max_{t,v} \mathrm{bid}(t,v) \ge 50$ km}
+     \State $(t,v) \gets \arg\max \mathrm{bid}$ \Comment{exploit}
+  \Else
+     \State $(t,v) \gets$ draw among unpinged pairs \Comment{explore}
+  \EndIf
+  \State measure $m$ from $v$ to $t$; append to $\mathrm{meas}(t)$
+  \If{25 pings since last refit}
+     \State re-fit all $(\mu_a, \sigma_a^2)$ closed-form with
+            strength-$S$ shrinkage
+     \State recompute \emph{all} cached bids \Comment{exact refresh}
+  \EndIf
+  \State $\hat{x}_t \gets \arg\min_x J_t(x)$
+         \Comment{node scan + Nelder--Mead + land arbitration}
+  \State update $H_t$; recompute $\mathrm{bid}(t,\cdot)$
+  \If{$k$ is a budget checkpoint}
+     \State batch re-fit (corrections first, then all locations);
+            run the physics validity gate; score
+  \EndIf
+\EndFor
+\end{algorithmic}
+\end{algorithm}
+
+\section{How we know it works}
+
+\textbf{Honest evaluation worlds.} Test worlds are sampled from a
+merged RIPE Atlas mesh (daily built-in measurements plus our own
+measurement campaign) to be geographically diverse --- capped per
+region, spread over many country pairs --- then frozen, so results are
+reproducible and not an artifact of a Europe-heavy probe population.
+During the run the algorithm never sees ground truth.
+
+\textbf{Fixed baselines in every experiment.} Every run includes
+(i) \emph{random}: pings in random order, estimate = location of the
+fastest-responding VP (``nearest neighbor''); and (ii) an exact
+\emph{oracle} that knows the truth and plays perfectly, giving the
+floor and ceiling every curve is judged against. Experimental arms
+differ from each other by exactly one construction parameter, and all
+arms run inside the same process on the same world, so comparisons are
+same-run.
+
+\textbf{Component-level tests.} Each mechanism (the one-sided rules,
+the hard circles, the fiber and land snapping, the correction
+learning) is pinned by unit tests, including real-data regression
+cases. Example: a Guam host whose estimate used to land 794\,km out in
+the open Pacific is required, on real measurements and the real fiber
+map, to come ashore in the Marianas at 134\,km error.
+
+\textbf{Self-diagnosis.} Every run automatically produces a debugging
+report: accuracy curves against the baselines, whether errors come
+from choosing bad pings or mis-placing targets given good pings, and
+world-map ``case study'' figures of the worst decisions (budget wasted
+on unpromising targets; valuable pings the auction declined).
+
+\section{Current standing (small diverse world, July 2026)}
+
+At the full budget on the 100-VP $\times$ 300-target world, mean/median
+error in km: oracle 500/397; random 1{,}331/750; the full algorithm
+(one-sided rules + fiber + land snapping) 1{,}602/1{,}045; the same
+learner with the older symmetric treatment 2{,}633/1{,}892; the same
+learner on straight-line geometry instead of the fiber map
+2{,}762/2{,}011. The one-sided fiber algorithm also cuts
+physics-impossible estimates from 162 to 33 out of 300. Two caveats:
+single-run differences under roughly $\pm$100\,km mean are noise, and
+the random baseline's high-budget strength on well-covered worlds
+remains the standing challenge --- the measured bottleneck is now ping
+\emph{selection} (valuable pings the auction undervalues), not location
+estimation. Medium (200$\times$1{,}000) and large (350$\times$1{,}610)
+runs are in progress.
+
+\end{document}

@@ -20,9 +20,15 @@ but caps concurrent measurements, so pairs sharing a destination probe are
 packed into one measurement of up to 100 sources — a single well-chosen
 destination covers ~100 country pairs at once.
 
-Probe choice within a group cycles through members (spreads load, and a
+SOURCE choice within a group cycles through members (spreads load, and a
 dead pick is replaced next round via health strikes rather than starving
-the group).
+the group). DESTINATION choice is the opposite — sticky: among a group's
+verified members the one with the largest existing measured column (ok
+in-degree) wins, and tiers visit high-in-degree destination groups first.
+Coverage value per day is unchanged (same new group pairs), but the pairs
+concentrate into dense per-destination columns, approximating the
+any-source-to-this-destination mesh the measurements are meant to
+simulate, instead of spreading one pair thin per probe.
 """
 
 import itertools
@@ -73,14 +79,18 @@ class DiversityScheduler:
         verified_dsts=frozenset(),
         no_dst=frozenset(),
         seed=31415,
+        dst_ok_count=None,
     ):
         """attempted_pairs are never re-measured; but only successful_pairs
         (default: same as attempted, for simulations) count as COVERAGE —
         a country-pair whose one attempt failed must be retried with other
         probes, not marked done. no_dst probes (anycast-listed addresses)
-        stay eligible as sources but are never pinged as destinations."""
+        stay eligible as sources but are never pinged as destinations.
+        dst_ok_count ({prb_id: n ok pairs as destination}) drives the
+        full-mesh bias: dense columns are extended before new ones open."""
         self.verified_dsts = set(verified_dsts)
         self.no_dst = set(no_dst)
+        self.dst_deg = defaultdict(int, dst_ok_count or {})
         self.rng = random.Random(seed)
         self.probes = [p for p in probes if p["id"] not in benched]
         self.by_id = {p["id"]: p for p in self.probes}
@@ -125,25 +135,45 @@ class DiversityScheduler:
             return False
         self.done_pairs.add(key)
         self._mark_covered(prb_a, prb_b)
+        # planned pairs thicken the column immediately so later tiers keep
+        # stacking onto the same destinations within one day's plan
+        self.dst_deg[prb_b] += 1
         return True
 
     # -- dst choice --------------------------------------------------------------
     def _pick_dst(self, group_key, cycles, groups):
-        """Prefer a verified (known-pingable) destination within the group:
-        verified dsts take full 100-source batches, so they both avoid
-        wasted probation pairs and keep the measurement count down.
+        """Prefer a verified (known-pingable) destination within the group,
+        and among verified members the one with the densest existing
+        column: a group keeps one canonical destination instead of
+        rotating, so its measurements accumulate toward all-sources-to-it.
         Returns None when every member is dst-ineligible (anycast)."""
         members = [m for m in groups[group_key] if m not in self.no_dst]
         if not members:
             return None
         verified = [m for m in members if m in self.verified_dsts]
         if verified:
-            return self.rng.choice(verified)
+            best = max(self.dst_deg[m] for m in verified)
+            return self.rng.choice([m for m in verified if self.dst_deg[m] == best])
         for _ in range(len(groups[group_key])):
             m = next(cycles[group_key])
             if m not in self.no_dst:
                 return m
         return self.rng.choice(members)
+
+    def _densify_order(self, keys, groups=None):
+        """Random order, then stable-sorted so the destinations with the
+        densest existing columns come first. groups=None means keys are
+        probe ids themselves."""
+        keys = keys[:]
+        self.rng.shuffle(keys)
+        if groups is None:
+            keys.sort(key=lambda k: -self.dst_deg[k])
+        else:
+            keys.sort(key=lambda k: -max(
+                (self.dst_deg[m] for m in groups[k] if m not in self.no_dst),
+                default=-1,
+            ))
+        return keys
 
     def _dst_cap(self, dst):
         return MAX_PROBES_PER_MEAS if dst in self.verified_dsts else PROBATION_MAX_SRC
@@ -207,8 +237,7 @@ class DiversityScheduler:
         pairs while that space is large, but ~batch-size fewer
         measurements than independent pair sampling."""
         pairs = []
-        dst_keys = keys[:]
-        self.rng.shuffle(dst_keys)
+        dst_keys = self._densify_order(keys, groups)
         for dst_key in dst_keys:
             if len(pairs) >= budget:
                 break
@@ -231,8 +260,7 @@ class DiversityScheduler:
     def _tier_probe(self, budget, max_reject=20):
         pairs = []
         ids = [p["id"] for p in self.probes]
-        dst_ids = ids[:]
-        self.rng.shuffle(dst_ids)
+        dst_ids = self._densify_order(ids)
         for dst in dst_ids:
             if len(pairs) >= budget:
                 break

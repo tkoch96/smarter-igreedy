@@ -1,3 +1,11 @@
+# ============================================================================
+# EXPERIMENT & ANALYSIS POLICY (2026-07-17): every experiment runs through
+# assess_geolocators.py — arms differ ONLY via the self.geolocators list
+# (plus CLI settings when genuinely new); every post-hoc analysis runs
+# through `assess_geolocators.py --report ...` (geoloc_analysis.py).
+# Do NOT write standalone drivers or one-off analysis scripts: duplicated
+# loaders/metrics branch and drift outside unit-test coverage.
+# ============================================================================
 import math
 import numpy as np
 import multiprocessing
@@ -11,7 +19,8 @@ from utils import LatLon, get_distance
 from feasible_region_maintainer import FeasibleRegion, HARD_CIRCLE, ADDITIVE, DEFAULT_SLOPE, TARGET_OF_INTEREST
 from probabilistic_helpers import (
 	AdditiveLatencyModel, ADDITIVE_PRIOR_VAR_MS2, additive_batch_em, KM_PER_MS,
-	LEARN_ALL,
+	LEARN_ALL, GAUSSIAN_NOISE, ASYMMETRIC_NOISE, ADDITIVE_WALL_SIGMA_MS,
+	HETERO_SIGMA_FLOOR_MS,
 )
 
 DEBUG = False
@@ -214,6 +223,44 @@ def info_gain_utility_evaluator(
 RELIABILITY_ALPHA = 0.3      # EWMA weight of the newest realized/promised ratio
 RELIABILITY_FLOOR = 0.05     # never fully write a target off — new VPs appear
 RELIABILITY_MIN_PROMISE_KM = 50.0   # don't score tiny promises
+# Stale-bid handling: best_vp_cache is recomputed only for the just-pinged
+# target, so every other bid ages across the two events that move
+# estimates, offsets and supports out from under it — model refits (every
+# model_refit_every pings) and checkpoint batch polishes.  Measured
+# (2026-07-14 support audit, 100x300 fiber, 60% budget): 85% of
+# size>3000 km targets bid <50 km on the live board while a fresh
+# recompute gave 1,000-8,500 km; on the 300x2204 run the median
+# silent-win rescue had waited 6,285 pings for a uniform-random explore
+# hit.  GEOLOC_BID_REFRESH:
+#   'exact' — re-auction EVERY live target after each refit and after
+#             each polish; the board is always consistent with current
+#             beliefs (no staleness accuracy trade), at higher compute.
+#   K (int) — partial sweep: each refit re-auctions the K targets
+#             scoring highest on (staleness x believed size).
+#   0       — historical behavior (stale cache), default.
+_BID_REFRESH_RAW = os.environ.get('GEOLOC_BID_REFRESH', '0')
+BID_REFRESH_EXACT = _BID_REFRESH_RAW == 'exact'
+BID_REFRESH_K = 0 if BID_REFRESH_EXACT else int(_BID_REFRESH_RAW)
+
+# Physics-feasibility uncertainty (2026-07-17 diagnosis follow-up).  A
+# model-FREE per-destination uncertainty score: the set of fiber-graph
+# nodes still consistent with every raw measurement to the target under
+# the sloped floor (node feasible iff slope×floor(vp→node)+offset ≤
+# measured rtt, for all constraints).  No learned offsets, no hypothesis
+# machinery — it cannot be laundered by the model and can only SHRINK as
+# measurements accumulate.  A one-far-ping target keeps a near-hemisphere
+# feasible set (the diagnosed stranded population: both ring lobes stay
+# in); a one-5ms-ping target collapses immediately.
+#   'explore' — phased exploration draws pairs with probability ∝ the
+#     target's feasible-node count (never-pinged targets count as fully
+#     uncertain) instead of uniformly.
+#   'off' (default) — bit-exact historical behavior.
+# Per-instance via the phys_uncertainty= constructor param (so arms with
+# and without it coexist in one comparator run); GEOLOC_PHYS_UNCERTAINTY
+# only supplies the default for instances that don't pass it.
+PHYS_UNCERTAINTY = os.environ.get('GEOLOC_PHYS_UNCERTAINTY', 'off')
+if PHYS_UNCERTAINTY not in ('off', 'explore'):
+	raise ValueError(f"GEOLOC_PHYS_UNCERTAINTY {PHYS_UNCERTAINTY!r} not understood")
 
 # Phase switch for selection='phased' (marginal-returns rule, Pandora's-box
 # style): exploit while the auction's TOP BID — the best risk-adjusted
@@ -249,12 +296,33 @@ def _hypothesis_benefits(target_region: FeasibleRegion, vp: str, dst: str,
 	else:
 		preds = target_region.rtt_model.base_ms_many(vp_loc, hyps)
 	window = 2.0 * math.sqrt(target_region.model.var_sum(vp, dst))
+	# One-sided physics (ASYMMETRIC_NOISE): if the truth is hypothesis i,
+	# the reading lands near preds[i].  A FARTHER hypothesis j
+	# (preds[j] > reading) would need the reading to beat j's floor —
+	# physically impossible beyond the wall's jitter, so it dies inside a
+	# TIGHT window; a NEARER hypothesis survives as a detour explanation
+	# at the fitted noise scale.  Low readings therefore eliminate far
+	# hypotheses aggressively (they drive hard physical boundaries) while
+	# high readings eliminate near ones only gently.
+	asym = getattr(target_region, 'noise_model', None) == ASYMMETRIC_NOISE
+	wall_window = 2.0 * ADDITIVE_WALL_SIGMA_MS
+	# Heteroscedastic windows: the detour tolerance scales with the
+	# PREDICTED reading under the hypothesized truth — a candidate VP
+	# predicted to read 5 ms gets a razor window (huge elimination
+	# power, big bid); one predicted at 250 ms eliminates gently.
+	rel = getattr(target_region, 'rel_sigma', None)
 	pair_d = [[get_distance(p, q) for q in hyps] for p in hyps]
 	spread_now = max(max(row) for row in pair_d)
 	benefits = []
 	for i in range(len(hyps)):
-		alive = [j for j in range(len(hyps))
-		         if abs(preds[j] - preds[i]) <= window]
+		win = (2.0 * (HETERO_SIGMA_FLOOR_MS + rel * preds[i]) if rel
+		       else window)
+		if asym:
+			alive = [j for j in range(len(hyps))
+			         if -win <= preds[j] - preds[i] <= wall_window]
+		else:
+			alive = [j for j in range(len(hyps))
+			         if abs(preds[j] - preds[i]) <= win]
 		remaining = max(pair_d[j][k] for j in alive for k in alive)
 		benefits.append(spread_now - remaining)
 	return benefits
@@ -357,6 +425,15 @@ class Iterative_Greedy_Geolocator:
 		utility_dispatch: str = 'per_vp',
 		polish_mode: str = 'full',
 		explore_bias: str = 'uniform',
+		phys_uncertainty: Optional[str] = None,
+		hard_cap_slope: Optional[float] = None,
+		noise_model: str = GAUSSIAN_NOISE,
+		below_sigma_ms: Optional[float] = None,
+		prior_strength: Optional[float] = None,
+		var_cap_ms2: Optional[float] = None,
+		rel_sigma: Optional[float] = None,
+		trust_rtt_ms: Optional[float] = None,
+		explore_always: bool = False,
 	) -> None:
 		# Distinct names let several differently-configured greedys coexist
 		# in one Geolocator_Comparator run (plot keys / cache filenames).
@@ -426,9 +503,73 @@ class Iterative_Greedy_Geolocator:
 		# blinded by offset-position confounding).  Uniform exploration
 		# finds them at ~1/n_pairs per ping; size-weighting concentrates
 		# the search where the laundered errors live.
-		if explore_bias not in ('uniform', 'size'):
+		# 'nearest' (2026-11-24, oracle-gap report): exploration is no
+		# longer a random pair — it takes the least-pinged target that
+		# still lacks a low-RTT VP (see trust_rtt_ms) and pings the
+		# unpinged VP NEAREST ITS CURRENT ESTIMATE.  Motivation: at ~4
+		# pings/target the closest VP ranks a median 3rd-5th among
+		# unpinged candidates by distance to the arm's own estimate, yet
+		# the auction + uniform exploration find a good VP barely faster
+		# than random.
+		if explore_bias not in ('uniform', 'size', 'nearest'):
 			raise ValueError(f"explore_bias {explore_bias!r} not understood")
 		self.explore_bias = explore_bias
+		# explore_always: phased selection never consults the auction —
+		# every ping is an exploration draw (with explore_bias='nearest'
+		# this is pure proximity descent driven by the model's estimate).
+		self.explore_always = explore_always
+		# Proximity trust: a target whose lowest observed RTT is below
+		# this many ms reports that VP's location as its estimate (a
+		# small RTT bounds distance regardless of model error; the
+		# model's own estimate was measured 1,000-2,000 km worse than
+		# the best pinged VP at full budget).  None = model estimate
+		# always (historical).  Honest: uses only observed RTTs and
+		# known VP locations.
+		self.trust_rtt_ms = trust_rtt_ms
+		# Physics-feasibility uncertainty mode: constructor param so arms
+		# with and without it can coexist in one comparator run (harness
+		# rule: arms differ via self.geolocators, not process globals).
+		# None = the GEOLOC_PHYS_UNCERTAINTY env default.
+		if phys_uncertainty is None:
+			phys_uncertainty = PHYS_UNCERTAINTY
+		if phys_uncertainty not in ('off', 'explore'):
+			raise ValueError(
+				f"phys_uncertainty {phys_uncertainty!r} not understood")
+		self.phys_uncertainty = phys_uncertainty
+		# Per-measurement HARD geodesic cap in the estimation layer (user
+		# spec 2026-07-18): no target may sit farther than
+		# rtt×100/hard_cap_slope km great-circle from a VP that measured
+		# it.  None = off (historical).  Threaded into every region and
+		# both polish paths.
+		self.hard_cap_slope = hard_cap_slope
+		# Per-residual loss shape of the ADDITIVE estimation AND utility
+		# layers (user spec 2026-07-19): GAUSSIAN_NOISE = bit-exact legacy;
+		# ASYMMETRIC_NOISE = one-sided physics — detours cost linear
+		# Laplace at the fitted scale, sub-floor (impossible) placements
+		# cost quadratic against the FIXED physical wall width
+		# ADDITIVE_WALL_SIGMA_MS.  Threaded into every region's MAP +
+		# support scoring, both polish paths, and the hypothesis-benefit
+		# elimination window.  Constructor param so arms coexist in one
+		# comparator run.
+		if noise_model not in (GAUSSIAN_NOISE, ASYMMETRIC_NOISE):
+			raise ValueError(f"noise_model {noise_model!r} not understood")
+		self.noise_model = noise_model
+		# Faster-than-mean width for the asymmetric product: None =
+		# fitted scale (soft); fixed ms (e.g. 5) = STRICT ring
+		# localization, safe only in product with the geodesic disk.
+		self.below_sigma_ms = below_sigma_ms
+		# Model-learning regularization (None = module defaults):
+		# prior_strength = shrinkage pseudo-observations ("fiber model
+		# with small corrections" dial); var_cap_ms2 = ceiling on fitted
+		# per-node variances (inflated variances blind the bid windows).
+		self.prior_strength = prior_strength
+		self.var_cap_ms2 = var_cap_ms2
+		# Heteroscedastic per-measurement sigma (None = per-node fitted
+		# variances): sigma_i = HETERO_SIGMA_FLOOR_MS + rel_sigma*rtt_i,
+		# in the estimation rows AND the per-hypothesis bid windows —
+		# small readings carry proportionally more information, and
+		# near candidates get razor elimination windows (big bids).
+		self.rel_sigma = rel_sigma
 
 		if utility_func is not None:
 			self.utility_func: Callable = utility_func
@@ -452,6 +593,7 @@ class Iterative_Greedy_Geolocator:
 		self.measurements_used: dict[str, set[str]] = {}
 		self.current_region_sizes: dict[str, float] = {}
 		self.best_vp_cache: dict[str, VPCacheEntry] = {}
+		self._bid_refreshed_at: dict[str, int] = {}
 
 		self.iter = 0
 
@@ -463,8 +605,12 @@ class Iterative_Greedy_Geolocator:
 		# Live ProcessPoolExecutors don't pickle; drop it so whole
 		# geolocators can be shipped to a child process (the comparator's
 		# parallel path) and recreate it lazily on the other side.
+		# Physics masks are dropped too (n_targets × n_nodes bools —
+		# they'd dominate the pickle; a receiver that needs them can
+		# rebuild from region constraints via _phys_update).
 		state = self.__dict__.copy()
 		state['executor'] = None
+		state['_phys_mask'] = {}
 		return state
 
 	def __setstate__(self, state):
@@ -481,14 +627,21 @@ class Iterative_Greedy_Geolocator:
 
 	def get_current_estimates(self) -> dict[str, LatLon]:
 		"""Returns the live, already-calculated locations to save time."""
-		return {
+		out = {
 			dst: region.get_location()
 			for dst, region in self.target_regions.items()
 			if region.constraints
 		}
+		if self.trust_rtt_ms is not None:
+			for dst, (rtt, src) in getattr(self, '_best_seen', {}).items():
+				if dst in out and rtt < self.trust_rtt_ms:
+					out[dst] = tuple(self.vp_locations[src])
+		return out
 
 	def solve(self) -> None:
 		self.measurement_history = []
+		# dst -> (lowest observed rtt, the VP that produced it)
+		self._best_seen: dict[str, tuple[float, str]] = {}
 		loc_loc_meas: MeasData = self.data.get('loc_loc_meas', {})
 		self.available_measurements = {}
 
@@ -504,12 +657,24 @@ class Iterative_Greedy_Geolocator:
 			return
 
 		if self.region_mode == ADDITIVE:
-			self.latency_model = AdditiveLatencyModel(rtt_model=self.rtt_model,
-			                                          learn=self.additive_learn)   # fresh per solve
+			self.latency_model = AdditiveLatencyModel(
+				rtt_model=self.rtt_model, learn=self.additive_learn,
+				prior_strength=self.prior_strength,
+				var_cap_ms2=self.var_cap_ms2)   # fresh per solve
 		# Marginal-return tape + deterministic exploration order ('phased')
 		self.marginal_gain_ewma: Optional[float] = None
 		self.explore_pings = 0
 		self._explore_rng = np.random.default_rng(31415)
+		# Physics-feasibility masks (GEOLOC_PHYS_UNCERTAINTY): dst -> bool
+		# array over graph nodes; counts cached alongside.  Only built
+		# when the knob is on and the rtt model carries node fields.
+		self._phys_mask: dict[str, np.ndarray] = {}
+		self._phys_count: dict[str, int] = {}
+		self._phys_total: Optional[int] = None
+		self._phys_on = (self.phys_uncertainty != 'off'
+		                 and self.rtt_model is not None
+		                 and getattr(self.rtt_model, 'supports_node_search',
+		                             False))
 		# Incremental-polish bookkeeping (see measurements())
 		self._last_polish_estimates: Optional[dict[str, LatLon]] = None
 		self._last_polish_mu_t: dict[str, float] = {}
@@ -521,7 +686,11 @@ class Iterative_Greedy_Geolocator:
 			                    model=self.latency_model,
 			                    hypothesis_size=(self.selection in
 			                                     ('info_gain', 'risk_gain', 'phased')),
-			                    rtt_model=self.rtt_model)
+			                    rtt_model=self.rtt_model,
+			                    hard_cap_slope=self.hard_cap_slope,
+			                    noise_model=self.noise_model,
+			                    below_sigma_ms=self.below_sigma_ms,
+			                    rel_sigma=self.rel_sigma)
 			for dst in self.targets
 		}
 		self.measurements_used = {dst: set() for dst in self.targets}
@@ -532,6 +701,7 @@ class Iterative_Greedy_Geolocator:
 			self._update_best_vp_for_target(dst)
 
 	def _update_best_vp_for_target(self, dst: str) -> None:
+		self._bid_refreshed_at[dst] = len(self.measurement_history)
 		best_src: Optional[str] = None
 		best_utility = -float('inf')
 
@@ -615,11 +785,79 @@ class Iterative_Greedy_Geolocator:
 
 		self.best_vp_cache[dst] = (best_src, best_utility)
 
+	def _nearest_explore_pick(self, cand: list) -> Optional[tuple[str, str]]:
+		"""explore_bias='nearest': (src, dst) for the least-pinged target
+		without a low-RTT VP, pinging the unpinged VP nearest its current
+		estimate (a random VP while it has no estimate).  Targets that
+		already have a VP under the trust threshold are only revisited
+		once every other target is exhausted."""
+		by_dst: dict[str, list[str]] = {}
+		for s, d in cand:
+			by_dst.setdefault(d, []).append(s)
+		thresh = self.trust_rtt_ms if self.trust_rtt_ms is not None else 40.0
+		open_ = [d for d in by_dst
+		         if self._best_seen.get(d, (float('inf'), None))[0] >= thresh]
+		pool = sorted(open_ or by_dst)
+		fewest = min(len(self.measurements_used[d]) for d in pool)
+		pool = [d for d in pool if len(self.measurements_used[d]) == fewest]
+		dst = pool[int(self._explore_rng.integers(len(pool)))]
+		srcs = sorted(by_dst[dst])
+		region = self.target_regions[dst]
+		if not region.constraints:
+			return srcs[int(self._explore_rng.integers(len(srcs)))], dst
+		est = region.get_location()
+		return min(srcs, key=lambda s: get_distance(est, self.vp_locations[s])), dst
+
+	def _phys_update(self, dst: str, vp_loc: LatLon, rtt_ms: float) -> None:
+		"""AND one raw measurement's sloped-floor feasibility into the
+		target's physics mask.  A measurement that would EMPTY the mask
+		(floor-model violation) is skipped loudly — the score is an
+		uncertainty weight, not a geolocation, so staying conservative
+		(wider) beats declaring the target impossible."""
+		row = self.rtt_model.node_bases([vp_loc])[0]
+		feasible = row <= rtt_ms
+		if self._phys_total is None:
+			self._phys_total = int(row.shape[0])
+		mask = self._phys_mask.get(dst)
+		new = feasible if mask is None else (mask & feasible)
+		count = int(new.sum())
+		if count == 0:
+			print(f"[phys] {dst}: measurement from {vp_loc} ({rtt_ms:.1f} ms) "
+			      f"empties the feasible set — skipped", flush=True)
+			return
+		self._phys_mask[dst] = new
+		self._phys_count[dst] = count
+
+	def _refresh_stale_bids(self, k: Optional[int] = None) -> None:
+		"""Re-auction cached bids invalidated by a refit or polish.  k=None
+		(exact mode) recomputes every live target; an integer k sweeps the
+		k targets whose bids are most (stale × uncertain)."""
+		live = [dst for dst in self.targets
+		        if self.best_vp_cache.get(dst, (None, 0.0))[0] is not None]
+		if k is not None:
+			now = len(self.measurement_history)
+
+			def score(dst: str) -> float:
+				age = now - self._bid_refreshed_at.get(dst, 0)
+				return age * max(self.current_region_sizes.get(dst, 0.0), 1.0)
+
+			live.sort(key=score, reverse=True)
+			live = live[:k]
+		for dst in live:
+			self._update_best_vp_for_target(dst)
+
 	def measurements(self, budget: int, focus_batch_size: int = 500, pings_per_batch: int = 50) -> MeasData:
 		loc_loc_meas: MeasData = self.data.get('loc_loc_meas', {})
 
 		pings_in_current_batch = 0
 		focus_group: list[str] = []
+
+		if BID_REFRESH_EXACT and getattr(self, '_board_stale', False):
+			# The previous measurements() call ended with a batch polish
+			# that rewrote estimates and params under every cached bid —
+			# re-auction the whole board before trusting it again.
+			self._refresh_stale_bids()
+			self._board_stale = False
 
 		while len(self.measurement_history) < budget:
 			self.iter = len(self.measurement_history)
@@ -648,14 +886,42 @@ class Iterative_Greedy_Geolocator:
 
 			was_explore = False
 			if (self.selection == 'phased'
-			        and best_global_utility < MARGINAL_SWITCH_KM):
+			        and (self.explore_always
+			             or best_global_utility < MARGINAL_SWITCH_KM)):
 				# The board's best honest promise is negligible — divert
 				# this ping to uniform exploration of unpinged pairs.
 				cand = [(s, d) for d in self.targets
 				        for s in self.available_measurements[d]
 				        if s not in self.measurements_used[d]]
-				if cand:
-					if self.explore_bias == 'size':
+				near_pick = (self._nearest_explore_pick(cand)
+				             if cand and self.explore_bias == 'nearest' else None)
+				if near_pick is not None:
+					best_global_src, best_global_dst = near_pick
+					best_global_utility = 0.0
+					self.explore_pings += 1
+					was_explore = True
+				elif cand:
+					if self._phys_on and self.phys_uncertainty == 'explore':
+						# Physics-volume-weighted exploration: pairs whose
+						# target could still be almost anywhere (by raw
+						# floor feasibility) get proportionally more draws.
+						total = self._phys_total or 1
+						w = np.array([float(self._phys_count.get(d, total))
+						              for _, d in cand])
+						w = np.maximum(w, 1.0)
+						i = int(self._explore_rng.choice(len(cand), p=w / w.sum()))
+						# WAI telemetry: the draw context — the chosen
+						# pair's weight (its target's pre-ping feasible
+						# count) against the candidate pool, attached to
+						# this ping's tracking row.
+						self._explore_debug = {
+							'explore_w_chosen': float(w[i]),
+							'explore_w_med': float(np.median(w)),
+							'explore_w_max': float(np.max(w)),
+							'explore_w_pctile': float((w <= w[i]).mean()),
+							'explore_pool': len(cand),
+						}
+					elif self.explore_bias == 'size':
 						w = np.array([max(self.current_region_sizes.get(d, 1.0), 1.0)
 						              for _, d in cand])
 						i = int(self._explore_rng.choice(len(cand), p=w / w.sum()))
@@ -684,6 +950,9 @@ class Iterative_Greedy_Geolocator:
 			actual_rtts: list[float] = loc_loc_meas[best_global_src][best_global_dst]
 
 			min_actual_rtt = min(actual_rtts)
+			if (best_global_dst not in self._best_seen
+			        or min_actual_rtt < self._best_seen[best_global_dst][0]):
+				self._best_seen[best_global_dst] = (min_actual_rtt, best_global_src)
 			est_before = (self.target_regions[best_global_dst].get_location()
 			              if self.target_regions[best_global_dst].constraints else None)
 			spread_before = self.target_regions[best_global_dst].hypothesis_spread_km()
@@ -699,6 +968,10 @@ class Iterative_Greedy_Geolocator:
 				self.vp_locations[best_global_src], min_actual_rtt,
 				src=best_global_src,
 				update_estimate=(self.latency_model is None))
+			if self._phys_on:
+				self._phys_update(best_global_dst,
+				                  self.vp_locations[best_global_src],
+				                  min_actual_rtt)
 			if best_global_dst == TARGET_OF_INTEREST:
 				print(len(self.target_regions[best_global_dst].constraints))
 
@@ -711,6 +984,11 @@ class Iterative_Greedy_Geolocator:
 				if len(self.measurement_history) % self.model_refit_every == 0:
 					self.latency_model.refit(self.vp_locations,
 					                         self.get_current_estimates())
+					if BID_REFRESH_EXACT:
+						self._refresh_stale_bids()
+						focus_group = []   # membership may have changed
+					elif BID_REFRESH_K:
+						self._refresh_stale_bids(BID_REFRESH_K)
 				self.target_regions[best_global_dst].reoptimize()
 
 				if (self.selection == 'risk_gain'
@@ -761,7 +1039,22 @@ class Iterative_Greedy_Geolocator:
 				'error': expected_utility - actual_utility,
 				'predicted_rtt': predicted_rtt_used,
 				'actual_rtt': min_actual_rtt,
+				# Promise currency (hypothesis spread) alongside the believed
+				# size delta, so expected/actual stay commensurable post-hoc.
+				'spread_before': spread_before,
+				'spread_after':
+					self.target_regions[best_global_dst].hypothesis_spread_km(),
+				'n_hyp':
+					len(self.target_regions[best_global_dst].hypotheses),
+				'gain_reliability':
+					self.target_regions[best_global_dst].gain_reliability,
 			}
+			if self._phys_on:
+				row['phys_nodes'] = self._phys_count.get(best_global_dst)
+				row['phys_total'] = self._phys_total
+				if was_explore and getattr(self, '_explore_debug', None):
+					row.update(self._explore_debug)
+					self._explore_debug = None
 			if self.latency_model is not None:
 				# The additive greedy's full belief state at selection time,
 				# for post-hoc debugging (a driver with ground truth joins
@@ -877,6 +1170,12 @@ class Iterative_Greedy_Geolocator:
 					self.latency_model.rtts_by_pair, self.vp_locations,
 					n_iters=POLISH_INCR_ITERS,
 					rtt_model=self.rtt_model, learn=self.additive_learn,
+					hard_cap_slope=self.hard_cap_slope,
+					noise_model=self.noise_model,
+					below_sigma_ms=self.below_sigma_ms,
+					prior_strength=self.prior_strength,
+					var_cap_ms2=self.var_cap_ms2,
+					rel_sigma=self.rel_sigma,
 					prev_estimates=self._last_polish_estimates,
 					only_targets=hot,
 					extra_starts=live)
@@ -884,6 +1183,12 @@ class Iterative_Greedy_Geolocator:
 				estimates, mu_s, var_s, mu_t, var_t = additive_batch_em(
 					self.latency_model.rtts_by_pair, self.vp_locations,
 					rtt_model=self.rtt_model, learn=self.additive_learn,
+					hard_cap_slope=self.hard_cap_slope,
+					noise_model=self.noise_model,
+					below_sigma_ms=self.below_sigma_ms,
+					prior_strength=self.prior_strength,
+					var_cap_ms2=self.var_cap_ms2,
+					rel_sigma=self.rel_sigma,
 					extra_starts=live)
 			self.latency_model.mu_s, self.latency_model.var_s = mu_s, var_s
 			self.latency_model.mu_t, self.latency_model.var_t = mu_t, var_t
@@ -895,6 +1200,9 @@ class Iterative_Greedy_Geolocator:
 			self._last_polish_mu_t = dict(mu_t)
 			self._last_polish_mu_s = dict(mu_s)
 			self._dirty_since_polish = set()
+			# Every cached bid was computed under pre-polish beliefs; the
+			# next measurements() call re-auctions the board (exact mode).
+			self._board_stale = True
 
 		meas_dict: MeasData = {}
 		for src, dst in self.measurement_history[:budget]:

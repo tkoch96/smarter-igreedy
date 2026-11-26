@@ -140,7 +140,11 @@ def run_large_seed(seed: int) -> dict:
     # oracle selection order: THE selection-oracle implementation
     cheat_locs = dict(LARGE_VP_LOCS)
     cheat_locs.update({t: tp['loc'] for t, tp in sc['targets'].items()})
-    pg = Perfect_Geolocator()
+    # These suites score the oracle through model-based (gaussian/MAP)
+    # estimation, not nearest-neighbor — request the legacy diverse
+    # ranking (the NN-exact order is optimal only for NN scoring and
+    # deliberately starves MAP of lower-RTT geometry).
+    pg = Perfect_Geolocator(converter_mode='gaussian')
     pg.set_data({'address_to_loc': cheat_locs, 'loc_loc_meas': llm})
     oracle_order = pg.measurement_order
 

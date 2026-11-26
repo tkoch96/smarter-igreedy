@@ -1,3 +1,11 @@
+# ============================================================================
+# EXPERIMENT & ANALYSIS POLICY (2026-07-17): every experiment runs through
+# assess_geolocators.py — arms differ ONLY via the self.geolocators list
+# (plus CLI settings when genuinely new); every post-hoc analysis runs
+# through `assess_geolocators.py --report ...` (geoloc_analysis.py).
+# Do NOT write standalone drivers or one-off analysis scripts: duplicated
+# loaders/metrics branch and drift outside unit-test coverage.
+# ============================================================================
 import matplotlib.pyplot as plt
 import numpy as np
 from utils import get_distance
@@ -129,6 +137,18 @@ STRATEGY_LABELS = {
 		'additive greedy, 1.3×fiber-floor base, graph-node MAP',
 	'greedy_fiber':
 		'gaussian-region greedy, fiber-floor base',
+	'greedy_phased_fiber_cap':
+		'fiber greedy + HARD geodesic cap (d ≤ rtt×100/1.1)',
+	'greedy_phased_fiber_unc':
+		'fiber greedy + physics-volume-weighted exploration',
+	'greedy_phased_fiber_asym':
+		'fiber greedy + PRODUCT loss (Laplace detours × geodesic disk)',
+	'greedy_phased_fiber_asym_cap':
+		'fiber greedy + PRODUCT loss + hard cap 1.1 (zero-violation ref)',
+	'greedy_phased_fiber_asym_strict':
+		'fiber greedy + STRICT product (5ms ring stiffness × hard disk), S=25',
+	'heteroscedasticity':
+		'strict product + per-measurement σ = 2ms + 0.15·rtt (hetero)',
 	'random_additive':
 		'random ping order + additive-model estimate',
 	'random_additive_fiber':
