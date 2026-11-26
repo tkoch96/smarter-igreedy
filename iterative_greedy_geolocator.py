@@ -434,6 +434,7 @@ class Iterative_Greedy_Geolocator:
 		rel_sigma: Optional[float] = None,
 		trust_rtt_ms: Optional[float] = None,
 		explore_always: bool = False,
+		use_prior: bool = False,
 	) -> None:
 		# Distinct names let several differently-configured greedys coexist
 		# in one Geolocator_Comparator run (plot keys / cache filenames).
@@ -518,6 +519,9 @@ class Iterative_Greedy_Geolocator:
 		# every ping is an exploration draw (with explore_bias='nearest'
 		# this is pure proximity descent driven by the model's estimate).
 		self.explore_always = explore_always
+		# use_prior: start from the world's free cloud-VM measurements
+		# (target_data['prior_meas'], see vm_prior.py / _seed_prior).
+		self.use_prior = use_prior
 		# Proximity trust: a target whose lowest observed RTT is below
 		# this many ms reports that VP's location as its estimate (a
 		# small RTT bounds distance regardless of model error; the
@@ -697,8 +701,50 @@ class Iterative_Greedy_Geolocator:
 		self.current_region_sizes = {dst: 20037.0 for dst in self.targets}
 		self.best_vp_cache = {}
 
+		if getattr(self, 'use_prior', False) and self.data.get('prior_meas'):
+			self._seed_prior(self.data['prior_meas'])
+
 		for dst in self.targets:
 			self._update_best_vp_for_target(dst)
+
+	def _seed_prior(self, prior: MeasData) -> None:
+		"""Load the world's free VM prior as measurements already held:
+		constraints in each target's region, samples in the shared latency
+		model, and the lowest-RTT bookkeeping.  Nothing enters
+		measurement_history, so the prior costs no budget, and VMs are not
+		in available_measurements, so they are never candidates."""
+		seeded = set()
+		for vm, dsts in prior.items():
+			if vm not in self.vp_locations:
+				continue
+			for dst, rtts in dsts.items():
+				region = self.target_regions.get(dst)
+				if region is None or not rtts:
+					continue
+				r = min(rtts)
+				region.add_measurement(self.vp_locations[vm], r, src=vm,
+				                       update_estimate=False)
+				if self.latency_model is not None:
+					self.latency_model.record(vm, dst, list(rtts))
+				if dst not in self._best_seen or r < self._best_seen[dst][0]:
+					self._best_seen[dst] = (r, vm)
+				if self._phys_on:
+					self._phys_update(dst, self.vp_locations[vm], r)
+				seeded.add(dst)
+		# params-first, as in measurements(): start every seeded region at
+		# its lowest-RTT VM, fit the shared model against those starts, then
+		# run each region's own location step.
+		for dst in seeded:
+			self.target_regions[dst].set_location(
+				tuple(self.vp_locations[self._best_seen[dst][1]]))
+		if self.latency_model is not None:
+			self.latency_model.refit(self.vp_locations,
+			                         self.get_current_estimates())
+		for dst in seeded:
+			self.target_regions[dst].reoptimize()
+			self.current_region_sizes[dst] = self.target_regions[dst].get_region_size()
+			self._dirty_since_polish.add(dst)
+		self.prior_seeded = len(seeded)
 
 	def _update_best_vp_for_target(self, dst: str) -> None:
 		self._bid_refreshed_at[dst] = len(self.measurement_history)

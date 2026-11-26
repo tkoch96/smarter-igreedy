@@ -19,8 +19,12 @@ MeasData = dict[str, dict[str, list[float]]]
 class Perfect_Geolocator:
 	"""An oracle that prioritizes measurements based on RTT and spatial diversity to maximally reduce the feasible region."""
 
-	def __init__(self, converter_mode: str = 'nearest_neighbor') -> None:
-		self.name = "smart_perfect"
+	def __init__(self, converter_mode: str = 'nearest_neighbor',
+	             name: str = "smart_perfect", use_prior: bool = False) -> None:
+		self.name = name
+		# use_prior: perfect play starts from the world's free VM prior
+		# (the harness merges it in before the nearest-neighbor scorer).
+		self.use_prior = use_prior
 		self.data: Optional[TargetData] = None
 		self.measurement_order: list[tuple[str, str]] = []
 		# number of things to consider per target as a measurement to. Limits complexity to O(N)
@@ -145,15 +149,42 @@ class Perfect_Geolocator:
 		mode (kept for the legacy converter paths)."""
 		primary: list[tuple[float, str, str, float]] = []
 		harmless: list[tuple[str, str]] = []
+		prior = {}
+		if self.use_prior:
+			from vm_prior import prior_best
+			prior = {d: v for d, v in prior_best(self.data.get('prior_meas')).items()
+			         if v[1] in address_to_loc}
 		for dst, srcs in dst_to_src_rtts.items():
 			tgt = address_to_loc.get(dst)
 			cands = [(s, r) for s, r in srcs if s in address_to_loc]
 			if tgt is None or not cands:
 				continue
+			if dst in prior:
+				# Starting point: the prior's lowest-RTT VM already fixes an
+				# estimate (error e0).  A ping only moves the estimate if its
+				# RTT beats the prior's, so the best move is the closest
+				# source among those — taken only when it beats e0.
+				r0, vm = prior[dst]
+				e0 = get_distance(address_to_loc[vm], tgt)
+				movers = [(s, r) for s, r in cands if r < r0]
+				keep_rtt = r0
+				if movers:
+					best_src, best_rtt = min(
+						movers, key=lambda sr: get_distance(address_to_loc[sr[0]], tgt))
+					floor_km = get_distance(address_to_loc[best_src], tgt)
+					if floor_km < e0:
+						# sort key = error AFTER the ping minus error before
+						# (most negative = biggest improvement first)
+						primary.append((floor_km - e0, best_src, dst, best_rtt))
+						keep_rtt = best_rtt
+				for s, r in cands:
+					if r > keep_rtt:
+						harmless.append((s, dst))
+				continue
 			best_src, best_rtt = min(
 				cands, key=lambda sr: get_distance(address_to_loc[sr[0]], tgt))
 			floor_km = get_distance(address_to_loc[best_src], tgt)
-			primary.append((floor_km, best_src, dst, best_rtt))
+			primary.append((floor_km - 10000.0 if prior else floor_km, best_src, dst, best_rtt))
 			for s, r in cands:
 				if s != best_src and r > best_rtt:
 					harmless.append((s, dst))

@@ -27,11 +27,15 @@ class Random_Geolocator:
 	behavior (global random module)."""
 
 	def __init__(self, name: str = "random", converter_mode: Optional[str] = None,
-	             rtt_model=None, order_seed: Optional[int] = None) -> None:
+	             rtt_model=None, order_seed: Optional[int] = None,
+	             use_prior: bool = False) -> None:
 		self.name = name
 		self.converter_mode = converter_mode
 		self.rtt_model = rtt_model
 		self.order_seed = order_seed
+		# use_prior: the harness merges the world's free VM prior into this
+		# arm's measurements before estimation (selection stays random).
+		self.use_prior = use_prior
 		self.data: Optional[TargetData] = None
 		self.measurement_order: list[tuple[str, str]] = []
 

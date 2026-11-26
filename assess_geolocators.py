@@ -7,6 +7,9 @@ from utils import *
 from perfect_geolocator import Perfect_Geolocator
 from pull_ripe_atlas_measurement_data import RipeAtlasPipeline
 from random_geolocator import Random_Geolocator
+from landmark_walk_geolocator import LandmarkWalk_Geolocator
+from vm_prior import (load_vm_prior, restrict_to_targets, drop_sol_sources,
+                      attach_prior, merge_prior)
 from iterative_greedy_geolocator import Iterative_Greedy_Geolocator
 from feasible_region_maintainer import FeasibleRegion, HARD_CIRCLE, GAUSSIAN, EM_GAUSSIAN, ADDITIVE
 from probabilistic_helpers import (
@@ -165,10 +168,16 @@ def evaluate_geolocator(geolocator, target_data, converter_mode, budgets,
 
 	geolocator.set_data(target_data)
 	geolocator.solve()
+	prior = (target_data.get('prior_meas')
+	         if getattr(geolocator, 'use_prior', False) else None)
 
 	plot_data = {'budgets': [], 'errors': [], 'per_target': {}}
 	for budget in budgets:
 		budgeted_measurements = geolocator.measurements(budget)
+		if prior:
+			# the free VM prior is part of what this arm holds: it enters
+			# the converter and the validity gate, never the budget
+			budgeted_measurements = merge_prior(prior, budgeted_measurements)
 		if hasattr(geolocator, 'get_current_estimates'):
 			estimated_locations = geolocator.get_current_estimates()
 		else:
@@ -418,7 +427,8 @@ def make_fiber_model(target_data, tag, slope=1.3, offset_ms=0.0):
 	import hashlib
 
 	addr = target_data['address_to_loc']
-	vp_addrs = sorted(target_data['loc_loc_meas'])
+	vp_addrs = sorted(set(target_data['loc_loc_meas'])
+	                  | set(target_data.get('prior_meas', {})))
 	locs = [addr[a] for a in vp_addrs]
 	vp_lat = np.array([l[0] for l in locs], dtype=np.float64)
 	vp_lon = np.array([l[1] for l in locs], dtype=np.float64)
@@ -1279,6 +1289,9 @@ _SETTINGS = {
 	'floor_target_km':     ('GEOLOC_FLOOR_TARGET',   500.0,               float),
 	'region_cap':          ('GEOLOC_REGION_CAP',     0.35,                float),
 	'sample_only':         ('GEOLOC_SAMPLE_ONLY',    False,               lambda v: v == '1'),
+	'vm_prior':            ('GEOLOC_VM_PRIOR',       None,                str),
+	'prior_vms':           ('GEOLOC_PRIOR_VMS',      3,                   int),
+	'vm_prior_exclude':    ('GEOLOC_VM_PRIOR_EXCLUDE', None,              str),
 }
 
 
@@ -1339,6 +1352,18 @@ def parse_settings(argv=None):
 	               dest='sample_only',
 	               help='sample + snapshot the world, print its meta, and '
 	                    'exit without running any strategies')
+	p.add_argument('--vm-prior', dest='vm_prior', metavar='PING_MIN_JSON',
+	               help='cloud-VM prior: {vm: {target: min_rtt}} json '
+	                    '(internet_gmaps/vm_campaign/run3/ping_min_all.json). '
+	                    'Restricts the world to targets the VMs measured, '
+	                    'drops faster-than-light sources, and adds the '
+	                    '*_prior arms (random, landmark walk, oracle, greedy), '
+	                    'each next to its no-prior twin. VM pings are free; '
+	                    'budgets count RIPE pings only (0 is a valid budget)')
+	p.add_argument('--prior-vms', dest='prior_vms', type=int,
+	               help='lowest-RTT VMs kept per target in the prior (default 3)')
+	p.add_argument('--vm-prior-exclude', dest='vm_prior_exclude', metavar='JSON',
+	               help='json list of target addresses to leave out (anycast)')
 	p.add_argument('--budgets', help='explicit comma list, e.g. 1500,3000,6000')
 	p.add_argument('--min-budget', type=int)
 	p.add_argument('--max-budget', type=int)
@@ -1913,6 +1938,31 @@ def replot_run(run_pkl, settings):
 		                       run['budgets'][-1])
 
 
+def prior_twins(geolocators):
+	"""For every greedy arm, an exact copy that starts from the world's VM
+	prior (`<name>_prior`, use_prior=True).  Copied through pickle — the
+	same path that ships arms to their worker processes — so a twin can
+	never differ from its arm in anything but the prior.  Warns loudly
+	about any arm whose estimator has no geodesic disc (gaussian noise
+	model and no hard cap): with a prior, such an arm holds sub-millisecond
+	VM readings and may still place the target thousands of km away."""
+	twins = []
+	for g in geolocators:
+		if not isinstance(g, Iterative_Greedy_Geolocator) or g.use_prior:
+			continue
+		t = pickle.loads(pickle.dumps(g))
+		t.name = f"{g.name}_prior"
+		t.use_prior = True
+		twins.append(t)
+		if g.noise_model == 'gaussian' and not g.hard_cap_slope:
+			print(f"!!! {t.name}: this arm has NO geodesic disc (noise_model="
+			      f"gaussian, no hard cap) — small VM readings will not "
+			      f"bound its estimates. Run the product-likelihood arms "
+			      f"(--noise-model asymmetric) for the prior comparison.",
+			      flush=True)
+	return twins
+
+
 def build_configured_comparator(s):
 	"""Build the comparator + strategy set from a settings dict.
 
@@ -1933,6 +1983,18 @@ def build_configured_comparator(s):
 		gc._subsampled = True
 	else:
 		gc.load_target_measurement_data()
+		if s['vm_prior']:
+			import json as _json
+			excl = (_json.load(open(s['vm_prior_exclude']))
+			        if s['vm_prior_exclude'] else ())
+			vm_prior, vm_locs = load_vm_prior(s['vm_prior'], s['prior_vms'], excl)
+			have = {t for d in vm_prior.values() for t in d}
+			gc.target_data = restrict_to_targets(gc.target_data, have)
+			gc.target_data, n_bad = drop_sol_sources(gc.target_data)
+			n_t = len({t for d in gc.target_data['loc_loc_meas'].values() for t in d})
+			print(f"vm prior: {n_t} targets with VM measurements; dropped "
+			      f"{n_bad} sources with repeated faster-than-light pairs",
+			      flush=True)
 		if s['sampler'] == 'diverse':
 			gc.get_diverse_subsample(
 				n_srcs=s['n_sources'], n_dsts=s['n_targets'] or 300,
@@ -1944,6 +2006,12 @@ def build_configured_comparator(s):
 			                        k_vps_per_target=s['vps_per_target'],
 			                        seed=s['seed'],
 			                        source_selection=s['source_selection'])
+		if s['vm_prior']:
+			attach_prior(gc.target_data, vm_prior, vm_locs)
+			gc.experiment_meta['vm_prior'] = {
+				'file': s['vm_prior'], 'vms_per_target': s['prior_vms'],
+				'n_vms': len(gc.target_data['prior_meas']),
+				'sol_sources_dropped': n_bad}
 		shape = _shape_name(gc.experiment_meta, s['n_sources'])
 		wfn = os.path.join(CACHE_DIR, f"world_{shape}{s['tag']}.pkl")
 		if os.path.exists(wfn):
@@ -2108,6 +2176,42 @@ def build_configured_comparator(s):
 				rtt_model=fiber_model,
 				phys_uncertainty=s['phys_uncertainty'],
 				name='greedy_phased_fiber_unc'))
+	has_prior = bool(gc.target_data.get('prior_meas'))
+	if has_prior:
+		# VM-prior comparison (2026-11-26): every strategy next to a twin
+		# that starts from the free cloud-VM measurements.
+		#   landmark_walk*  — the model-free "sensible state of the art"
+		#   smart_perfect_prior — perfect play from the prior
+		#   <greedy>_prior  — made BELOW, after the lineup filter, as exact
+		#                     copies of whichever greedy arms run (never a
+		#                     hand-built configuration: on 2026-11-26 a
+		#                     hand-built prior arm silently ran the gaussian
+		#                     objective, i.e. with the geodesic disc off)
+		geolocators += [
+			Random_Geolocator(name='random_prior', order_seed=s['seed'],
+			                  use_prior=True),
+			LandmarkWalk_Geolocator(name='landmark_walk', use_prior=True,
+			                        seed=s['seed']),
+			LandmarkWalk_Geolocator(name='landmark_walk_random', use_prior=True,
+			                        target_choice='random', seed=s['seed']),
+			LandmarkWalk_Geolocator(name='landmark_walk_noprior',
+			                        use_prior=False, seed=s['seed']),
+			Perfect_Geolocator(converter_mode=s['oracle_converter'],
+			                   name='smart_perfect_prior', use_prior=True),
+		]
+		# Product-likelihood greedy over a GEODESIC base (no fiber fields
+		# needed for the VM sites): the heteroscedastic/trust settings of
+		# hetero_trust with GeodesicRtt in place of the fiber model.  Not
+		# in the default lineup — a stand-in for --no-fiber runs
+		# (--strategies greedy_strict_geo).
+		geolocators.append(Iterative_Greedy_Geolocator(
+			region_mode=ADDITIVE, model_refit_every=25,
+			selection='phased', max_workers=s['workers'],
+			utility_dispatch=dispatch, polish_mode=polish,
+			rtt_model=GeodesicRtt(slope=s['fiber_slope']),
+			noise_model='asymmetric', below_sigma_ms=5.0,
+			hard_cap_slope=1.0, prior_strength=25.0, rel_sigma=0.15,
+			trust_rtt_ms=40.0, name='greedy_strict_geo'))
 	if s['prior_grid']:
 		# Regularization grid over the STRICT product base (all arms
 		# identical except prior_strength / variance treatment).  Names
@@ -2175,7 +2279,12 @@ def build_configured_comparator(s):
 		        'greedy_phased_fiber_asym',
 		        'greedy_phased_fiber_asym_strict',
 		        'heteroscedasticity'}
+	if has_prior:
+		keep |= {'random_prior', 'smart_perfect_prior', 'landmark_walk',
+		         'landmark_walk_random', 'landmark_walk_noprior'}
 	geolocators = [g for g in geolocators if g.name in keep]
+	if has_prior:
+		geolocators += prior_twins(geolocators)
 	gc.geolocators = geolocators
 	return gc
 
