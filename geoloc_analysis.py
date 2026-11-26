@@ -900,6 +900,14 @@ def main_report(mode, run_specs, world_fn, audit_fn=None, fig_dir=None):
         if mode == 'world':
             MODES[mode]([], world, audit_fn)
             return
+        if mode == 'dashboard':
+            # interactive per-target page for a whole run (geoloc_dashboard.py)
+            from geoloc_dashboard import write_dashboard
+            for spec in run_specs:
+                fn = spec.split('=', 1)[-1].split(':')[0]
+                name = os.path.basename(fn).replace('geolocator_run_', '').replace('.pkl', '')
+                write_dashboard(fn, world, os.path.join(FIG_DIR, f'dashboard_{name}.html'))
+            return
         runs = [load_run(s) for s in run_specs]
         if mode == 'plateau':
             # plateau rediscovers all arms itself; stash the pickle path

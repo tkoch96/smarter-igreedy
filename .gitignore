@@ -24,3 +24,5 @@ internet_gmaps/vm_campaign/data/
 internet_gmaps/vm_campaign/results/
 internet_gmaps/vm_campaign/run*/
 internet_gmaps/vm_campaign/vms*.txt
+internet_gmaps/vm_campaign/*.err
+figures/dashboard_*.html

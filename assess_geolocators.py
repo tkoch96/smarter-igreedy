@@ -317,6 +317,18 @@ def _attach_debug_state(plot_data, geolocator):
 	telemetry = getattr(geolocator, 'utility_tracking', None)
 	if telemetry:
 		plot_data['utility_tracking'] = list(telemetry)
+	# Every arm: the pings in the order they were spent (the dashboard's
+	# "which probes, when" record), capped at the largest budget run.
+	# Arms that can say WHY a ping was chosen expose `ping_log` rows.
+	cap = max(plot_data.get('budgets') or [0])
+	order = (getattr(geolocator, 'measurement_history', None)
+	         or getattr(geolocator, 'history', None)
+	         or getattr(geolocator, 'measurement_order', None) or [])
+	plot_data['ping_order'] = [(str(s), str(t)) for s, t in order[:cap]]
+	plot_data['use_prior'] = bool(getattr(geolocator, 'use_prior', False))
+	log = getattr(geolocator, 'ping_log', None)
+	if log:
+		plot_data['ping_log'] = list(log[:cap])
 	model = getattr(geolocator, 'latency_model', None)
 	if model is not None:
 		plot_data['model_params'] = {
@@ -1312,7 +1324,7 @@ def parse_settings(argv=None):
 	               help='regenerate figures + breakdown from an existing '
 	                    'cache/geolocator_run_*.pkl without running anything')
 	p.add_argument('--report', choices=('calibration', 'dormancy', 'cases', 'world', 'plateau', 'oraclegap',
-	                                    'compare', 'diagnosis'),
+	                                    'compare', 'diagnosis', 'dashboard'),
 	               help='post-hoc analysis of existing run pickles '
 	                    '(geoloc_analysis.py — the ONE analysis path); '
 	                    'needs --run and GEOLOC_WORLD')

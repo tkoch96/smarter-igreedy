@@ -70,10 +70,14 @@ class LandmarkWalk_Geolocator:
 		self.unused = {t: np.ones(len(ss), bool) for t, ss in self.srcs.items()}
 		# best[t] = (lowest rtt so far, location of the vantage point that saw it)
 		self.best: dict[str, tuple[float, tuple]] = {}
+		self.best_key: dict[str, str] = {}
+		# one row per ping: why this probe (which landmark it walked from)
+		self.ping_log: list[dict] = []
 		if self.use_prior:
 			for t, (r, vm) in prior_best(self.data.get('prior_meas')).items():
 				if t in srcs_of and vm in addr:
 					self.best[t] = (r, addr[vm])
+					self.best_key[t] = vm
 		self.stale = {t: 0 for t in self.targets}
 		self.history: list[tuple[str, str]] = []
 
@@ -89,8 +93,12 @@ class LandmarkWalk_Geolocator:
 		self.unused[t][i] = False
 		s = self.srcs[t][i]
 		r = min(self.data['loc_loc_meas'][s][t])
+		self.ping_log.append({'anchor': self.best_key.get(t),
+		                      'best_rtt_before': self.best[t][0] if t in self.best else None,
+		                      'moved': t not in self.best or r < self.best[t][0]})
 		if t not in self.best or r < self.best[t][0]:
 			self.best[t] = (r, self.data['address_to_loc'][s])
+			self.best_key[t] = s
 			self.stale[t] = 0
 		else:
 			self.stale[t] += 1
