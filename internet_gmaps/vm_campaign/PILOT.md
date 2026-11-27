@@ -308,3 +308,23 @@ fiber snapping. They are not the project's method. Those arms have been removed;
 their replacements are `hetero_trust_geo` / `hetero_trust_sink` (exact copies of
 `hetero_trust` with the base latency model swapped) and must be run next to the
 reference arms (`--strategies reference`, fiber on, `--noise-model asymmetric`).
+
+## run4, 2026-11-27: every endpoint address, and stand-ins for the silent ones
+
+`remeasure.py --targets run4/targets.txt --out run4` (first live use of the one-command driver; 43 min wall,
+62 of 65 locations: UAE refuses launches, Honolulu Local Zone had no capacity, Bahrain's API endpoint timed out;
+Tel Aviv and Calgary are new). Targets: 90,546 = the 58,658 one-per-/24 targets + every anchor / probe /
+campaign-target address itself (44,019; 27,679 never pinged directly before) + one address per corpus /24 that
+never answered the sweep (11,049). Zero conntrack drops in every ping and traceroute stage.
+
+- 60,271 answered some VM (median lowest RTT 9.5 ms, 52% under 10 ms).
+- 30,275 answered no VM. Each was tracerouted from ALL VMs (`--trace-silent`, default on) and the last public
+  router that answered is recorded in `lasthop.json`: every one of them has such a router from some VM.
+- `build_prior.py run4`: a silent target gets stand-in readings only if its most common last-hop /24 is the
+  last hop from >= 5 VMs and >= 50% of the VMs that traced it: 20,217 accepted (67%). `ping_min_all.json`
+  then holds answered pings plus stand-ins; `standins.json` says which; `anycast_all.json` flags 1,907
+  targets no single location explains (1,883 of them stand-ins whose last-hop /24 is used in many places).
+- Check against 937 stand-ins with a known location: 6.6% have a reading faster than light allows to the
+  registered location, against 1.3% for addresses that answered themselves. So roughly one stand-in in
+  twenty is short of its destination: treat stand-in readings as approximate, not as hard limits.
+- In the under-20 ms world, probes with a VM prior go from 617 to 949 of 1,000 (273 by stand-in).

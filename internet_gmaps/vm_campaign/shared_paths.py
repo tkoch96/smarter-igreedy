@@ -102,7 +102,13 @@ def groups_for(traces):
 
 
 def main():
-	runs = [os.path.join(HERE, r) for r in ('run1', 'run2', 'run3')]
+	# python shared_paths.py [--runs run4] [target ...]   (default: the first campaign, run1-3 -> run3/)
+	args = sys.argv[1:]
+	names = ('run1', 'run2', 'run3')
+	if args[:1] == ['--runs']:
+		names = tuple(args[1].split(',')); args = args[2:]
+	sys.argv = sys.argv[:1] + args
+	runs = [os.path.join(HERE, r) for r in names]
 	T = read_traces(runs)
 	out = {}
 	sizes = collections.Counter()
@@ -110,7 +116,7 @@ def main():
 		g = groups_for(tr)
 		out[dst] = {'traced': sorted(tr), 'groups': g}
 		sizes[max((len(x) for x in g), default=1)] += 1
-	fn = os.path.join(HERE, 'run3', 'shared_paths.json')
+	fn = os.path.join(HERE, names[-1], 'shared_paths.json')
 	json.dump(out, open(fn, 'w'))
 	n = len(T)
 	print(f'{n} targets with completed traceroutes from {sum(len(v) for v in T.values())} (vm, target) pairs')
