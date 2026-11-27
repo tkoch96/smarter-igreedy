@@ -25,6 +25,7 @@ from utils import get_distance
 HERE = os.path.dirname(os.path.abspath(__file__))
 TEMPLATE = os.path.join(HERE, 'dashboard_template.html')
 MAX_CANDS = 40          # nearest available probes kept per target (by true distance)
+MAX_LOW_RTT = 25        # plus this many lowest-RTT probes per target
 
 
 def _land_mask_b64(step=0.5):
@@ -81,7 +82,9 @@ def build_payload(run, world):
 		tgt.append({
 			'id': t, 'lat': _r(A[t][0], 3), 'lon': _r(A[t][1], 3), 'cc': cc.get(t, ''),
 			'n_avail': len(lst), 'floor': _r(lst[0][0], 1),
-			'cands': [[node(s), _r(r), _r(d, 1)] for d, s, r in lst[:MAX_CANDS]],
+			# nearest probes by true distance, plus the lowest-RTT ones (the tightest discs)
+			'cands': [[node(s), _r(r), _r(d, 1)] for d, s, r in
+			          sorted(set(lst[:MAX_CANDS]) | set(sorted(lst, key=lambda x: x[2])[:MAX_LOW_RTT]))],
 			'prior': [[node(vm), _r(r)] for r, vm in prior],
 		})
 
@@ -118,6 +121,7 @@ def build_payload(run, world):
 			pings.append(row)
 		mp = pd.get('model_params') or {}
 		arms[name] = {
+			'model': arm_model(name, pd),
 			'budgets': list(bs), 'err': err, 'est': est, 'pings': pings,
 			'use_prior': bool(pd.get('use_prior')),
 			'kind': ('greedy' if ut else 'walk' if pl else
@@ -145,3 +149,133 @@ def write_dashboard(run_fn, world, out_html):
 	print(f"dashboard: {out_html} ({len(html) / 1e6:.2f} MB, {len(payload['targets'])} targets, "
 	      f"{len(payload['arms'])} arms: {', '.join(payload['arms'])})", flush=True)
 	return out_html
+
+
+# ---------------------------------------------------------------------------
+# All-runs index + publishing (the one page to bookmark)
+# ---------------------------------------------------------------------------
+RUNS_JSON = os.path.join(HERE, 'dashboard_runs.json')      # optional per-run {"note": ..., "world": ...}
+OUT_DIR = os.path.join(HERE, 'figures', 'dashboards')
+
+INDEX_CSS = """<title>Geolocation Runs</title><style>
+:root{--bg:#f6f7f9;--panel:#fff;--line:#dfe3ea;--fg:#171c26;--muted:#5d6676;--accent:#2456c9;--good:#2c8a57}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#12151b;--panel:#1a1e27;--line:#2c3340;--fg:#e7eaf0;--muted:#a0a9b8;--accent:#7ea2ff;--good:#5fc48a;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#12151b;--panel:#1a1e27;--line:#2c3340;--fg:#e7eaf0;--muted:#a0a9b8;--accent:#7ea2ff;--good:#5fc48a;color-scheme:dark}
+body{background:var(--bg);color:var(--fg);font:14px/1.45 Inter,system-ui,sans-serif;padding:16px max(16px,env(safe-area-inset-right,0px)) 40px max(16px,env(safe-area-inset-left,0px))}
+h1{font-size:20px;margin:0 0 4px}.sub{color:var(--muted);max-width:80ch;margin:0 0 14px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:8px;overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:13px}th,td{padding:7px 10px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
+th{color:var(--muted);font-size:12px;white-space:nowrap;cursor:pointer}td.n,th.n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+a{color:var(--accent);font-weight:600;text-decoration:none}a:hover{text-decoration:underline}td.note{min-width:260px;color:var(--muted)}.best{color:var(--good)}
+</style>"""
+
+
+def _stats(pd, b):
+	e = list(pd['per_target'][b].values())
+	return float(np.median(e)), float(np.mean(e))
+
+
+def arm_model(name, pd=None):
+	"""Which base latency model a greedy arm estimates with: 'fiber' (the
+	reference method: fiber floor + fiber snapping), 'sink' (traceroute
+	sink-tree, no snapping), 'geo' (straight-line, no snapping), or None for
+	arms that do not model latency.  Read from the run record when the
+	harness stored it, else from the arm's name (records before 2026-11-27)."""
+	rec = (pd or {}).get('rtt_model')
+	if rec:
+		return {'FiberFloorRtt': 'fiber', 'SinkTreeRtt': 'sink', 'GeodesicRtt': 'geo'}.get(rec, rec)
+	if not ('greedy' in name or 'hetero' in name or name.startswith('strict')):
+		return None
+	if 'sink' in name:
+		return 'sink'
+	if '_geo' in name or name in ('greedy_phased',):
+		return 'geo'
+	return 'fiber' if ('fiber' in name or 'hetero' in name or name.startswith('strict')) else 'geo'
+
+
+def run_summary(run_fn):
+	"""One index row for a run pickle, or None if it predates ping_order."""
+	run = pickle.load(open(run_fn, 'rb'))
+	pdall = {k: v for k, v in run['plot_data'].items() if 'ping_order' in v}
+	if not pdall:
+		return None
+	meta = run.get('meta', {})
+	b = max(run['budgets'])
+	n_t = meta.get('n_targets') or len(next(iter(pdall.values()))['per_target'][b])
+	honest = {k: _stats(v, b) for k, v in pdall.items() if not k.startswith('smart_perfect')}
+	best = min(honest, key=lambda k: honest[k][0])
+	ours = {k: s for k, s in honest.items() if 'greedy' in k or 'hetero' in k}
+	our_best = min(ours, key=lambda k: ours[k][0]) if ours else None
+	oracle = min((_stats(v, b) for k, v in pdall.items() if k.startswith('smart_perfect')), default=None)
+	prior0 = _stats(pdall['random_prior'], 0) if 'random_prior' in pdall else None
+	walk = honest.get('landmark_walk')
+	name = os.path.basename(run_fn).replace('geolocator_run_', '').replace('.pkl', '')
+	return dict(name=name, mtime=os.path.getmtime(run_fn), targets=n_t, probes=meta.get('n_sources'),
+	            prior=(meta.get('vm_prior') or {}).get('n_vms'), rtt_cap=meta.get('max_best_rtt_ms'),
+	            ppt=b / max(n_t, 1), prior0=prior0, our=(our_best, ours[our_best]) if our_best else None,
+	            walk=walk, oracle=oracle, best=best, n_arms=len(pdall),
+	            reference=any(arm_model(k, v) == 'fiber' for k, v in pdall.items()),
+	            our_model=arm_model(our_best, pdall[our_best]) if our_best else None)
+
+
+def build_site(out_dir=OUT_DIR, cache_dir=None):
+	"""Regenerate every run's inspector page that is missing or older than its
+	run pickle (or than the template), and the all-runs index. -> out_dir"""
+	import glob, html, time
+	cache_dir = cache_dir or os.path.join(HERE, 'cache')
+	os.makedirs(out_dir, exist_ok=True)
+	notes = json.load(open(RUNS_JSON)) if os.path.exists(RUNS_JSON) else {}
+	rows = []
+	for fn in sorted(glob.glob(os.path.join(cache_dir, 'geolocator_run_*.pkl'))):
+		name = os.path.basename(fn).replace('geolocator_run_', '').replace('.pkl', '')
+		world_fn = os.path.join(HERE, notes.get(name, {}).get('world', '')) if notes.get(name, {}).get('world') \
+			else os.path.join(cache_dir, f'world_{name}.pkl')
+		if not os.path.exists(world_fn):
+			continue
+		row = run_summary(fn)
+		if row is None:
+			continue
+		page = os.path.join(out_dir, f'{name}.html')
+		newest_src = max(os.path.getmtime(fn), os.path.getmtime(TEMPLATE), os.path.getmtime(__file__))
+		if not os.path.exists(page) or os.path.getmtime(page) < newest_src:
+			write_dashboard(fn, pickle.load(open(world_fn, 'rb')), page)
+		row['note'] = notes.get(name, {}).get('note', '')
+		rows.append(row)
+	rows.sort(key=lambda r: -r['mtime'])
+	km = lambda s: '–' if s is None else f'{s[0]:,.0f} / {s[1]:,.0f}'
+	body = [INDEX_CSS, '<h1>Geolocation runs</h1>',
+	        '<p class="sub">One row per comparison run, newest first; click a run to open its inspector (targets, estimates, '
+	        'pings and why). Errors are median / mean km at the largest budget of the run. '
+	        'VM pings are free; budgets count RIPE pings. Click a column header to sort. '
+	        '<b>Fiber method in run</b> says whether the run includes the reference method (fiber latency model with fiber '
+	        'snapping); where it says no, "our best arm" is a stand-in without it.</p>',
+	        '<div class="card"><table id="runs"><thead><tr><th>Run</th><th>When</th><th class="n">Targets</th><th class="n">Probes</th>'
+	        '<th>Prior</th><th class="n">Pings / target</th><th class="n">Prior alone</th><th class="n">Landmark walk</th>'
+	        '<th class="n">Our best arm</th><th>which</th><th>Fiber method in run</th><th class="n">Oracle</th><th>Notes</th></tr></thead><tbody>']
+	for r in rows:
+		filt = f' · under {r["rtt_cap"]:g} ms only' if r.get('rtt_cap') else ''
+		ours = r['our']
+		body.append(
+			f'<tr><td><a href="{html.escape(r["name"])}.html">{html.escape(r["name"])}</a></td>'
+			f'<td data-v="{r["mtime"]}">{time.strftime("%b %d %H:%M", time.localtime(r["mtime"]))}</td>'
+			f'<td class="n">{r["targets"]}</td><td class="n">{r["probes"] or "–"}</td>'
+			f'<td>{(str(r["prior"]) + " VMs") if r["prior"] else "none"}{filt}</td><td class="n">{r["ppt"]:.1f}</td>'
+			f'<td class="n" data-v="{r["prior0"][0] if r["prior0"] else 1e9}">{km(r["prior0"])}</td>'
+			f'<td class="n" data-v="{r["walk"][0] if r["walk"] else 1e9}">{km(r["walk"])}</td>'
+			f'<td class="n{" best" if ours and r["best"] == ours[0] else ""}" data-v="{ours[1][0] if ours else 1e9}">{km(ours[1]) if ours else "–"}</td>'
+			f'<td>{html.escape(ours[0]) if ours else "–"}</td>'
+			f'<td>{"yes" if r["reference"] else "<b>no</b>: fiber model off"}</td>'
+			f'<td class="n" data-v="{r["oracle"][0] if r["oracle"] else 1e9}">{km(r["oracle"])}</td>'
+			f'<td class="note">{html.escape(r["note"])}</td></tr>')
+	body.append('</tbody></table></div><script>for(const th of document.querySelectorAll("#runs th"))th.onclick=()=>{'
+	            'const i=[...th.parentNode.children].indexOf(th),tb=document.querySelector("#runs tbody"),d=th.dataset.d=th.dataset.d==="1"?"-1":"1";'
+	            'const v=td=>td.dataset.v!==undefined?+td.dataset.v:(isNaN(parseFloat(td.textContent))?td.textContent:parseFloat(td.textContent));'
+	            '[...tb.rows].sort((a,b)=>{const x=v(a.cells[i]),y=v(b.cells[i]);return (x>y?1:x<y?-1:0)*d}).forEach(r=>tb.append(r))}</script>')
+	with open(os.path.join(out_dir, 'index.html'), 'w') as fh:
+		fh.write('\n'.join(body))
+	print(f'site: {out_dir} ({len(rows)} runs)', flush=True)
+	return out_dir
+
+
+if __name__ == '__main__':
+	build_site()

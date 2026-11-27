@@ -35,6 +35,36 @@ record, which breaks paired comparison (measured: run-to-run jitter is
 seed, and budgets exactly). `random` and `smart_perfect` are
 force-included baselines in every run and figure.
 
+### The reference method — what "our method" means in any result
+
+"Our method" is the **fiber-model product-likelihood greedy with fiber
+snapping**: the `heteroscedasticity` arm and its proximity variants
+(`hetero_trust`, `hetero_near`, `hetero_descend`), built in
+`build_configured_comparator` when fiber is on (the default) and
+`--noise-model asymmetric` is passed. Fiber snapping (ALGORITHM.md §3)
+is what keeps estimates on infrastructure instead of mid-ocean; it only
+exists on the fiber model.
+
+Rules that follow (each one was broken on 2026-11-26/27, when a week of
+VM-prior runs used `--no-fiber` with hand-built `greedy_strict_*` arms
+and were shown as "our greedy"):
+
+1. **Every run whose numbers are reported as ours includes a reference
+   arm.** `--strategies reference` expands to them. The harness prints a
+   `!!! NO REFERENCE ARM` banner otherwise, and the dashboard marks the
+   run.
+2. **`--no-fiber` is for plumbing checks only.** It removes the method,
+   not just a feature. Never report a `--no-fiber` number as the
+   method's.
+3. **A new variant is a COPY of a reference arm with one thing changed**
+   (`prior_twins` for the VM prior, `model_twins` for a different base
+   latency model: `hetero_trust_geo`, `hetero_trust_sink`). Never retype
+   an arm's constructor arguments into a new arm.
+4. **Before building anything, grep for it.** The arm list, ALGORITHM.md
+   and `--help` are the inventory. If the thing exists, use it; if it is
+   expensive to use (fiber fields for a new VP set), say so and ask,
+   don't quietly substitute something cheaper.
+
 **Every post-hoc analysis runs through `assess_geolocators.py --report
 <mode>`** (implemented in `geoloc_analysis.py` — one loader, one
 true-gain definition, one quadrant definition):

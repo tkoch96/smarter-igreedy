@@ -300,3 +300,11 @@ Strict greedy + prior: best honest arm on the mean from 2 pings per target
 taking the lowest-RTT VM's location (825). The big world (946 x 3,000) was
 abandoned: no first checkpoint after an hour (the greedy bids over ~2,000
 candidate probes per target).
+
+**Correction, 2026-11-27.** Every table above this line was produced with
+`--no-fiber`: the "greedy" columns are `greedy_strict_geo` / `greedy_strict_sink`,
+stand-ins on straight-line or traceroute distance with no fiber model and no
+fiber snapping. They are not the project's method. Those arms have been removed;
+their replacements are `hetero_trust_geo` / `hetero_trust_sink` (exact copies of
+`hetero_trust` with the base latency model swapped) and must be run next to the
+reference arms (`--strategies reference`, fiber on, `--noise-model asymmetric`).

@@ -326,6 +326,10 @@ def _attach_debug_state(plot_data, geolocator):
 	         or getattr(geolocator, 'measurement_order', None) or [])
 	plot_data['ping_order'] = [(str(s), str(t)) for s, t in order[:cap]]
 	plot_data['use_prior'] = bool(getattr(geolocator, 'use_prior', False))
+	_rm = getattr(geolocator, 'rtt_model', None)
+	if isinstance(geolocator, Iterative_Greedy_Geolocator):
+		plot_data['rtt_model'] = type(_rm).__name__ if _rm is not None else 'GeodesicRtt'
+		plot_data['fiber_snapping'] = bool(getattr(_rm, 'supports_node_search', False))
 	log = getattr(geolocator, 'ping_log', None)
 	if log:
 		plot_data['ping_log'] = list(log[:cap])
@@ -1302,6 +1306,7 @@ _SETTINGS = {
 	'region_cap':          ('GEOLOC_REGION_CAP',     0.35,                float),
 	'sample_only':         ('GEOLOC_SAMPLE_ONLY',    False,               lambda v: v == '1'),
 	'vm_prior':            ('GEOLOC_VM_PRIOR',       None,                str),
+	'max_best_rtt_ms':     ('GEOLOC_MAX_BEST_RTT',   None,                float),
 	'prior_vms':           ('GEOLOC_PRIOR_VMS',      3,                   int),
 	'vm_prior_exclude':    ('GEOLOC_VM_PRIOR_EXCLUDE', None,              str),
 }
@@ -1372,6 +1377,11 @@ def parse_settings(argv=None):
 	                    '*_prior arms (random, landmark walk, oracle, greedy), '
 	                    'each next to its no-prior twin. VM pings are free; '
 	                    'budgets count RIPE pings only (0 is a valid budget)')
+	p.add_argument('--max-best-rtt-ms', dest='max_best_rtt_ms', type=float,
+	               help='keep only targets whose LOWEST rtt from any vantage '
+	                    'point in the sampled world (probe, or prior VM) is '
+	                    'below this — the regime where a nearby vantage point '
+	                    'exists and low error is achievable (e.g. 20)')
 	p.add_argument('--prior-vms', dest='prior_vms', type=int,
 	               help='lowest-RTT VMs kept per target in the prior (default 3)')
 	p.add_argument('--vm-prior-exclude', dest='vm_prior_exclude', metavar='JSON',
@@ -1950,6 +1960,32 @@ def replot_run(run_pkl, settings):
 		                       run['budgets'][-1])
 
 
+# "Our method" in any reported number: the fiber-model product-likelihood
+# greedy with fiber snapping.  `--strategies reference` expands to these, and
+# a run without any of them gets a loud banner (CLAUDE.md, "The reference
+# method").  2026-11-27: a week of VM-prior runs used --no-fiber stand-ins.
+REFERENCE_ARMS = ('heteroscedasticity', 'hetero_trust')
+MODEL_TWIN_BASE = 'hetero_trust'
+
+
+def model_twins(geolocators, models, base_name=MODEL_TWIN_BASE):
+	"""Copies of reference arm `base_name` whose ONLY difference is the base
+	latency model: `<base_name>_<suffix>` for each {suffix: RttModel}.
+	Copied through pickle, like prior_twins, so nothing but rtt_model (and
+	with it fiber snapping, which only the fiber model supports) can differ.
+	Returns [] when the base arm is not built (fiber off or gaussian noise)."""
+	base = next((g for g in geolocators if g.name == base_name), None)
+	if base is None:
+		return []
+	out = []
+	for suffix, model in models.items():
+		t = pickle.loads(pickle.dumps(base))
+		t.name = f"{base_name}_{suffix}"
+		t.rtt_model = model
+		out.append(t)
+	return out
+
+
 def prior_twins(geolocators):
 	"""For every greedy arm, an exact copy that starts from the world's VM
 	prior (`<name>_prior`, use_prior=True).  Copied through pickle — the
@@ -2024,6 +2060,29 @@ def build_configured_comparator(s):
 				'file': s['vm_prior'], 'vms_per_target': s['prior_vms'],
 				'n_vms': len(gc.target_data['prior_meas']),
 				'sol_sources_dropped': n_bad}
+		if s['max_best_rtt_ms']:
+			td = gc.target_data
+			best = {}
+			for rows in (td['loc_loc_meas'], td.get('prior_meas', {})):
+				for dsts in rows.values():
+					for t, r in dsts.items():
+						best[t] = min(best.get(t, float('inf')), min(r))
+			keep_t = {t for t, b in best.items() if b < s['max_best_rtt_ms']}
+			n0 = len({t for d in td['loc_loc_meas'].values() for t in d})
+			gc.target_data = restrict_to_targets(td, keep_t)
+			if 'prior_meas' in td:
+				gc.target_data['prior_meas'] = {
+					vm: row for vm, row in
+					((vm, {t: r for t, r in d.items() if t in keep_t})
+					 for vm, d in td['prior_meas'].items()) if row}
+			m = gc.target_data['loc_loc_meas']
+			gc.experiment_meta.update(
+				n_targets=len({t for d in m.values() for t in d}),
+				n_sources=len(m), n_pairs=sum(len(d) for d in m.values()),
+				max_best_rtt_ms=s['max_best_rtt_ms'])
+			print(f"best-rtt filter (< {s['max_best_rtt_ms']:g} ms from some "
+			      f"vantage point): kept {gc.experiment_meta['n_targets']} of "
+			      f"{n0} targets, {len(m)} sources", flush=True)
 		shape = _shape_name(gc.experiment_meta, s['n_sources'])
 		wfn = os.path.join(CACHE_DIR, f"world_{shape}{s['tag']}.pkl")
 		if os.path.exists(wfn):
@@ -2211,19 +2270,18 @@ def build_configured_comparator(s):
 			Perfect_Geolocator(converter_mode=s['oracle_converter'],
 			                   name='smart_perfect_prior', use_prior=True),
 		]
-		# Product-likelihood greedy over a GEODESIC base (no fiber fields
-		# needed for the VM sites): the heteroscedastic/trust settings of
-		# hetero_trust with GeodesicRtt in place of the fiber model.  Not
-		# in the default lineup — a stand-in for --no-fiber runs
-		# (--strategies greedy_strict_geo).
-		geolocators.append(Iterative_Greedy_Geolocator(
-			region_mode=ADDITIVE, model_refit_every=25,
-			selection='phased', max_workers=s['workers'],
-			utility_dispatch=dispatch, polish_mode=polish,
-			rtt_model=GeodesicRtt(slope=s['fiber_slope']),
-			noise_model='asymmetric', below_sigma_ms=5.0,
-			hard_cap_slope=1.0, prior_strength=25.0, rel_sigma=0.15,
-			trust_rtt_ms=40.0, name='greedy_strict_geo'))
+	# Base-latency-model variants of the reference method: exact copies of
+	# hetero_trust with rtt_model swapped (model_twins) — straight-line
+	# distance, and the traceroute-learned sink-tree model when its place
+	# table exists (python sink_tree_rtt.py).  Neither has fiber snapping.
+	# They exist only when the reference arm does: there is deliberately no
+	# way to build them under --no-fiber (the old hand-built greedy_strict_*
+	# arms let whole experiments run without the method).
+	from sink_tree_rtt import SinkTreeRtt, MATRIX_NPZ
+	_alt = {'geo': GeodesicRtt(slope=s['fiber_slope'])}
+	if os.path.exists(MATRIX_NPZ):
+		_alt['sink'] = SinkTreeRtt(slope=s['fiber_slope'])
+	geolocators += model_twins(geolocators, _alt)
 	if s['prior_grid']:
 		# Regularization grid over the STRICT product base (all arms
 		# identical except prior_strength / variance treatment).  Names
@@ -2276,6 +2334,17 @@ def build_configured_comparator(s):
 		# uninterpretable (a --strategies filter narrows the experiment
 		# arms, never the baselines).
 		keep = set(s['strategies'].split(',')) | {'random', 'smart_perfect'}
+		if 'reference' in keep:
+			keep.discard('reference')
+			keep |= set(REFERENCE_ARMS)
+		gone = sorted(k for k in keep if k.startswith('greedy_strict_'))
+		if gone:
+			raise SystemExit(
+				f"{gone}: removed 2026-11-27. They were hand-built stand-ins for "
+				f"the reference method. Use hetero_trust_geo / hetero_trust_sink "
+				f"(exact copies of hetero_trust with the base model swapped; need "
+				f"fiber on and --noise-model asymmetric) next to "
+				f"--strategies reference.")
 	else:
 		# The standard figure is exactly four lines: the full-featured
 		# fiber greedy, its geodesic twin (identical learner/selection,
@@ -2294,10 +2363,30 @@ def build_configured_comparator(s):
 	if has_prior:
 		keep |= {'random_prior', 'smart_perfect_prior', 'landmark_walk',
 		         'landmark_walk_random', 'landmark_walk_noprior'}
-	geolocators = [g for g in geolocators if g.name in keep]
-	if has_prior:
-		geolocators += prior_twins(geolocators)
-	gc.geolocators = geolocators
+	# `--strategies X_prior` alone runs just the prior twin of greedy arm X
+	base = [g for g in geolocators
+	        if g.name in keep or f"{g.name}_prior" in keep]
+	twins = prior_twins(base) if has_prior else []
+	gc.geolocators = ([g for g in base if g.name in keep]
+	                  + [t for t in twins
+	                     if t.name in keep or t.name[:-len('_prior')] in keep])
+	names = {g.name for g in gc.geolocators}
+	unknown = sorted(k for k in keep if k not in names
+	                 and k not in ('random', 'smart_perfect'))
+	if unknown and s['strategies']:
+		print(f"!!! requested arms not built in this configuration: {unknown} "
+		      f"(fiber={'on' if s['fiber'] else 'OFF'}, noise_model="
+		      f"{s['noise_model']})", flush=True)
+	ref = {f"{r}{sfx}" for r in REFERENCE_ARMS for sfx in ('', '_prior')}
+	if not (names & ref):
+		why = ('--no-fiber removes the fiber model and fiber snapping'
+		       if not s['fiber'] else
+		       'the reference arms need --noise-model asymmetric'
+		       if s['noise_model'] == 'gaussian' else
+		       'add --strategies reference (or name one of them)')
+		print("!!! NO REFERENCE ARM in this run: none of "
+		      f"{sorted(ref)} is in the lineup ({why}). Numbers from this run "
+		      "are NOT the method's — do not report them as ours.", flush=True)
 	return gc
 
 

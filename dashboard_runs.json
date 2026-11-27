@@ -1,0 +1,6 @@
+{
+  "1000src_300dst_vmprior_m": {"note": "First run with the cloud-VM prior. Our greedy uses the straight-line latency model."},
+  "1000src_432dst_vmprior_r20": {"note": "Only targets that some vantage point sees in under 20 ms (the regime where low error is achievable)."},
+  "1000src_300dst_vmprior_msink": {"world": "cache/world_1000src_300dst_vmprior_m.pkl", "note": "Same world as the first run, adding our greedy with the traceroute (sink-tree) latency model next to the straight-line one."},
+  "1000src_432dst_vmprior_r20sink": {"world": "cache/world_1000src_432dst_vmprior_r20.pkl", "note": "Under-20 ms world (same 432 targets as r20), adding our greedy with the traceroute (sink-tree) latency model next to the straight-line one."}
+}
