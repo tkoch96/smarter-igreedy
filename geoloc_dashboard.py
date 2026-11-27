@@ -317,7 +317,10 @@ def build_site(out_dir=OUT_DIR, cache_dir=None):
 		rows = [r for r in rows if r['name'] != name] + [row]
 	rows.sort(key=lambda r: -r['mtime'])
 	km = lambda s: '–' if s is None else f'{s[0]:,.0f} / {s[1]:,.0f}'
-	body = [INDEX_CSS, '<h1>Geolocation runs</h1>',
+	lat = ('<p class="sub" style="margin:0 0 10px"><a href="latency.html"><b>Latency model inspector</b></a>: how well the model predicts '
+	       'the RTT between two anchors it has no measurement for, with the worst pairs, the route it chose and the related traceroutes.</p>'
+	       if os.path.exists(os.path.join(out_dir, 'latency.html')) else '')
+	body = [INDEX_CSS, '<h1>Geolocation runs</h1>', lat,
 	        '<p class="sub">One row per comparison run, newest first; click a run to open its inspector (targets, estimates, '
 	        'pings and why). Errors are median / mean km at the largest budget of the run. '
 	        'VM pings are free; budgets count RIPE pings. Click a column header to sort. '
