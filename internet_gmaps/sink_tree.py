@@ -384,6 +384,9 @@ def load_anchor_mesh(data_dir, cache=True):
         src.append(s_id[r['src']]); dst.append(d_id[r['dst']]); rtt.append(r['rtt'])
         nodes.extend(seq); off.append(len(nodes)); n_hops.append(nh); n_loc.append(nl)
     F = np.load(os.path.join(data_dir, 'floor_%d.npy' % len(pts)))
+    side = os.path.join(data_dir, 'floor_%d.places.npy' % len(pts))
+    if os.path.exists(side) and not np.array_equal(np.load(side), np.array(pts, dtype=np.float64)):
+        raise RuntimeError('floor cache %s was built for a different place list: rerun traceroutes/explain_paths.py' % side)
     F = np.minimum(F, F.T)
     names = {x['probe']: (x['city'], x['country'], x['as_v4']) for x in anchors.values()}
     P = Paths(src, dst, rtt, nodes, off, node_place, node_as, src_node, dst_node, dst_cc, F,

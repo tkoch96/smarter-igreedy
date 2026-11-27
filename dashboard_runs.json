@@ -4,5 +4,6 @@
   "1000src_300dst_vmprior_msink": {"world": "cache/world_1000src_300dst_vmprior_m.pkl", "note": "Same world as the first run, adding our greedy with the traceroute (sink-tree) latency model next to the straight-line one."},
   "1000src_432dst_vmprior_r20sink": {"world": "cache/world_1000src_432dst_vmprior_r20.pkl", "note": "Under-20 ms world (same 432 targets as r20), adding our greedy with the traceroute (sink-tree) latency model next to the straight-line one."},
   "1000src_432dst_vmprior_r20fib": {"world": "cache/world_1000src_432dst_vmprior_r20.pkl", "note": "Under-20 ms world, fiber arms WITHOUT traceroute corrections and WITHOUT shared-path collapsing (the 'both off' reference for r20c)."},
-  "1000src_432dst_vmprior_r20c": {"note": "Under-20 ms world, canonical fiber model: traceroute corrections ON, shared-path collapsing of VM readings ON. hetero_trust_notr = corrections off."}
+  "1000src_432dst_vmprior_r20c": {"note": "Under-20 ms world, canonical fiber model: traceroute corrections ON, shared-path collapsing of VM readings ON. hetero_trust_notr = corrections off."},
+  "1000src_432dst_vmprior_r20d": {"note": "As r20c (canonical fiber model, corrections + shared path on), with the traceroute model refitted on hop locations fixed by direct VM pings (hop within 5 ms of a VM is in that VM's city)."}
 }
