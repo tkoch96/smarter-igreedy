@@ -328,3 +328,18 @@ never answered the sweep (11,049). Zero conntrack drops in every ping and tracer
   registered location, against 1.3% for addresses that answered themselves. So roughly one stand-in in
   twenty is short of its destination: treat stand-in readings as approximate, not as hard limits.
 - In the under-20 ms world, probes with a VM prior go from 617 to 949 of 1,000 (273 by stand-in).
+
+## run5, 2026-11-27: every remaining corpus address (the router hops)
+
+One-per-/24 target selection had left 114,518 corpus addresses (traceroute hops) unpinged from the fleet; a
+carrier's /24 holds routers on several continents, so a neighbour says nothing (184.104.193.0/24: Osaka, Paris,
+Frankfurt, Virginia, California). run5 pinged all of them from 63 locations, pings only: 84,461 answered.
+With run4 every corpus address is now pinged individually from every VM. `locate_routers.py run4 run5` places
+each by its lowest-RTT VM (-> run5/vm_locations.json): of 143,160 hop addresses 108,912 answer; 36% are within
+2 ms of a VM, 50% within 5 ms, 66% within 10 ms. Against the hop-location database: of 36,556 addresses within
+2 ms of a VM that the database also locates, it is physically wrong for 1,988 (5%).
+
+Timing of run5 (30 min wall, ~8 min useful): boot + tool install ~2.5 min; ping 72-273 s on the VM (rate =
+conntrack allowance / 40); all results down by 467 s; then ~20 min idle on Bahrain's unreachable API endpoint
+(launch retries, then the terminate sweep). remeasure.py now skips unreachable regions up front, bounds every
+AWS call, and terminates all regions in parallel.

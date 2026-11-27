@@ -19,7 +19,10 @@ SSH = ['-o', 'StrictHostKeyChecking=no', '-o', 'UserKnownHostsFile=/dev/null', '
 T0 = time.time()
 def log(*a): print(f'[{time.time()-T0:6.0f}s]', *a, flush=True)
 def sh(cmd, **kw): return subprocess.run(cmd, capture_output=True, text=True, **kw)
-def aws(*a): return sh([AWS, *a]).stdout.strip()
+def aws(*a): return sh([AWS, *a, '--cli-connect-timeout', '8', '--cli-read-timeout', '30']).stdout.strip()
+def reachable(region):                                    # a region whose API endpoint does not answer costs minutes of retries per call
+    return sh([AWS, 'ec2', 'describe-availability-zones', '--region', region, '--cli-connect-timeout', '6', '--cli-read-timeout', '10',
+               '--query', 'AvailabilityZones[0].ZoneName', '--output', 'text']).returncode == 0
 
 def locations(which):
     out = []
@@ -107,16 +110,15 @@ def last_hops(a, vms, silent):
 def terminate(vms, regions):
     by = collections.defaultdict(list)
     for vm in vms: by[vm.region].append(vm.id)
-    for r in regions:                                      # tag sweep: catches instances whose launch script died half way
-        ids = aws('ec2', 'describe-instances', '--region', r, '--filters', f'Name=tag:Name,Values={TAG}', 'Name=instance-state-name,Values=pending,running',
-                  '--query', 'Reservations[].Instances[].InstanceId', '--output', 'text').split()
-        ids = sorted(set(ids) | set(by.get(r, [])))
+    flt = ['--filters', f'Name=tag:Name,Values={TAG}', 'Name=instance-state-name,Values=pending,running',
+           '--query', 'Reservations[].Instances[].InstanceId', '--output', 'text']
+    def kill(r):                                           # tag sweep: catches instances whose launch script died half way
+        ids = sorted(set(aws('ec2', 'describe-instances', '--region', r, *flt).split()) | set(by.get(r, [])))
         if ids: aws('ec2', 'terminate-instances', '--region', r, '--instance-ids', *ids)
-    time.sleep(45); left = 0
-    for r in regions:
-        left += len(aws('ec2', 'describe-instances', '--region', r, '--filters', f'Name=tag:Name,Values={TAG}', 'Name=instance-state-name,Values=pending,running',
-                        '--query', 'Reservations[].Instances[].InstanceId', '--output', 'text').split())
-    log(f'terminated; instances still pending/running: {left}'); return left
+    def left(r): return len(aws('ec2', 'describe-instances', '--region', r, *flt).split())
+    with cf.ThreadPoolExecutor(40) as ex:                  # every region at once: one slow endpoint must not hold the others' VMs up
+        list(ex.map(kill, regions)); time.sleep(45); n = sum(ex.map(left, regions))
+    log(f'terminated; instances still pending/running: {n}'); return n
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -130,6 +132,11 @@ def main():
     p.add_argument('--dry-run', action='store_true')
     a = p.parse_args(); os.makedirs(a.out, exist_ok=True)
     tg = [l.strip() for l in open(a.targets) if l.strip()]; locs = locations(a.locations)
+    with cf.ThreadPoolExecutor(40) as ex:                 # drop regions whose endpoint is unreachable from here (2026-11-27: me-south-1
+        ok = dict(zip(sorted({l[2] for l in locs}), ex.map(reachable, sorted({l[2] for l in locs}))))   # added ~20 idle minutes per run)
+    for r, good in ok.items():
+        if not good: log(f'  skipping {r}: its API endpoint does not answer from here')
+    locs = [l for l in locs if ok[l[2]]]
     log(f'{len(tg)} targets, {len(locs)} locations ({sum(l[0]=="region" for l in locs)} regions, {sum(l[0]=="zone" for l in locs)} local zones)')
     log(f'plan: {len(tg)*a.pings*len(locs):,} ping probes, about {len(tg)*a.trace_vms:,} traceroutes (~{len(tg)*a.trace_vms*10:,} probes)')
     if a.dry_run: [print('  ', l[0], l[1]) for l in locs]; return
