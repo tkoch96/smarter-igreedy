@@ -86,6 +86,7 @@ svg text { font-family: var(--sans); font-size: 11px; fill: var(--muted) }
   <div class="ctl">RIPE pings spent (total)<div class="seg" id="budgets"></div></div>
 </div>
 
+<div class="panel" id="livebar" hidden style="border-left:3px solid var(--accent);margin-bottom:12px"></div>
 <div class="panel" id="refwarn" hidden style="border-left:3px solid var(--estimation);margin-bottom:12px"></div>
 <div class="summary">
   <div class="panel">
@@ -167,6 +168,10 @@ function controls() {
   const arm = $('#arm'), cmp = $('#cmp'); arm.innerHTML = ''; cmp.innerHTML = '<option value="">none</option>';
   const lab = a => esc(a) + (D.arms[a].model ? ' · ' + ({ fiber: 'fiber', sink: 'traceroute', geo: 'straight-line' })[D.arms[a].model] : '');
   for (const a of ARMS) { arm.append(el('option', { value: a }, lab(a))); cmp.append(el('option', { value: a }, lab(a))) }
+  if (D.live) { const L = D.live, lb = $('#livebar'); lb.hidden = false;
+    const done = Object.keys(L.arms).filter(a => L.arms[a] >= L.total), going = Object.keys(L.arms).filter(a => L.arms[a] < L.total);
+    lb.innerHTML = `<b>${L.idle_min < 90 ? 'Run in progress' : 'Run stopped early'}.</b> Snapshot from ${esc(L.updated)}; reload the page for a newer one. ` +
+      (going.length ? `Still running: ${going.map(a => `${esc(a)} (${L.arms[a]} of ${L.total} budgets)`).join(', ')}. ` : '') + `Finished: ${done.length} arm${done.length === 1 ? '' : 's'}. Each strategy shows only the budgets it has completed, and arms that have not reached their first checkpoint are not listed yet.` }
   const rw = $('#refwarn'); rw.hidden = HAS_REF; if (!HAS_REF) rw.innerHTML = '<b>This run does not include the reference method.</b> It was run with the fiber model off, so no strategy here uses the fiber latency model or fiber snapping; the greedy arms are stand-ins on straight-line or traceroute distance and can place targets off infrastructure (for example mid-ocean).';
   arm.value = S.arm; cmp.value = S.cmp;
   arm.onchange = () => { S.arm = arm.value; S.b = Math.min(S.b, D.arms[S.arm].budgets.length - 1); save(); budgets(); render() };
