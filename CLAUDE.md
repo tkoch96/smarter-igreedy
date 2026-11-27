@@ -56,10 +56,17 @@ and were shown as "our greedy"):
 2. **`--no-fiber` is for plumbing checks only.** It removes the method,
    not just a feature. Never report a `--no-fiber` number as the
    method's.
-3. **A new variant is a COPY of a reference arm with one thing changed**
-   (`prior_twins` for the VM prior, `model_twins` for a different base
-   latency model: `hetero_trust_geo`, `hetero_trust_sink`). Never retype
-   an arm's constructor arguments into a new arm.
+3. **There is ONE latency model: the fiber model** (`FiberFloorRtt`:
+   fiber floor + fiber snapping). Everything else is a switch on it, on
+   by default: traceroute corrections live inside it
+   (`corrections=`, table from `sink_tree_rtt.py`; `--no-traceroute`),
+   and shared-path collapsing of VM readings lives in the prior loader
+   (`vm_campaign/shared_paths.py`; `--no-shared-path`). Never add a
+   second `RttModel` beside it. To measure a switch, use the copies
+   `model_twins` makes of the reference arm: `hetero_trust_notr`
+   (corrections off) and `hetero_trust_nofiber` (straight-line ablation,
+   never a default), or `prior_twins` for the VM prior. Never retype an
+   arm's constructor arguments into a new arm.
 4. **Before building anything, grep for it.** The arm list, ALGORITHM.md
    and `--help` are the inventory. If the thing exists, use it; if it is
    expensive to use (fiber fields for a new VP set), say so and ask,

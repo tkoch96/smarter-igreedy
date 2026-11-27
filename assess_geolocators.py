@@ -329,7 +329,8 @@ def _attach_debug_state(plot_data, geolocator):
 	_rm = getattr(geolocator, 'rtt_model', None)
 	if isinstance(geolocator, Iterative_Greedy_Geolocator):
 		plot_data['rtt_model'] = type(_rm).__name__ if _rm is not None else 'GeodesicRtt'
-		plot_data['fiber_snapping'] = bool(getattr(_rm, 'supports_node_search', False))
+		plot_data['model_features'] = dict(getattr(_rm, 'features', None)
+		                                   or {'fiber': False, 'snap': False, 'traceroute': False})
 	log = getattr(geolocator, 'ping_log', None)
 	if log:
 		plot_data['ping_log'] = list(log[:cap])
@@ -429,7 +430,7 @@ def build_policy_estimator(vp_npz):
 	)
 
 
-def make_fiber_model(target_data, tag, slope=1.3, offset_ms=0.0):
+def make_fiber_model(target_data, tag, slope=1.3, offset_ms=0.0, traceroute=True):
 	"""FiberFloorRtt whose estimator VP rows are the current mesh's
 	sources.  VP coordinates go into an npz sidecar so pickled models
 	carry only (factory, token).
@@ -454,8 +455,18 @@ def make_fiber_model(target_data, tag, slope=1.3, offset_ms=0.0):
 	                      f'vps{tag or "_default"}_{vp_sig}.npz')
 	np.savez(vp_npz, vp_lat=vp_lat, vp_lon=vp_lon)
 	factory = functools.partial(build_policy_estimator, vp_npz=vp_npz)
+	# Traceroute corrections are part of the canonical model: ON whenever
+	# the table exists (python sink_tree_rtt.py); --no-traceroute or a
+	# model_twins '_notr' copy turns them off.
+	from sink_tree_rtt import MATRIX_NPZ
+	corr = MATRIX_NPZ if (traceroute and os.path.exists(MATRIX_NPZ)) else None
+	if traceroute and corr is None:
+		print(f"!!! traceroute corrections are ON but {MATRIX_NPZ} is missing "
+		      f"— the fiber model runs WITHOUT them (python sink_tree_rtt.py)",
+		      flush=True)
 	return FiberFloorRtt(estimator_factory=factory,
 	                     cache_token=f'fiber{tag or "_default"}_{vp_sig}',
+	                     corrections=corr,
 	                     slope=slope, offset_ms=offset_ms,
 	                     # Per-model additive prior mean.  prior 0 ("the
 	                     # atlas needs no correction") was measured WORSE on
@@ -1309,6 +1320,8 @@ _SETTINGS = {
 	'max_best_rtt_ms':     ('GEOLOC_MAX_BEST_RTT',   None,                float),
 	'prior_vms':           ('GEOLOC_PRIOR_VMS',      3,                   int),
 	'vm_prior_exclude':    ('GEOLOC_VM_PRIOR_EXCLUDE', None,              str),
+	'shared_path':         ('GEOLOC_SHARED_PATH',    True,                lambda v: v == '1'),
+	'traceroute':          ('GEOLOC_TRACEROUTE',     True,                lambda v: v == '1'),
 }
 
 
@@ -1384,6 +1397,15 @@ def parse_settings(argv=None):
 	                    'exists and low error is achievable (e.g. 20)')
 	p.add_argument('--prior-vms', dest='prior_vms', type=int,
 	               help='lowest-RTT VMs kept per target in the prior (default 3)')
+	p.add_argument('--no-shared-path', dest='shared_path', action='store_false', default=None,
+	               help='VM prior: keep VMs that reach a target over the same '
+	                    'long link as separate readings (default: collapse them '
+	                    'to the fastest one, using shared_paths.json next to the '
+	                    'prior file — vm_campaign/shared_paths.py)')
+	p.add_argument('--no-traceroute', dest='traceroute', action='store_false', default=None,
+	               help='fiber model: leave out the traceroute-learned '
+	                    'corrections (default: on when the correction table '
+	                    'exists — python sink_tree_rtt.py)')
 	p.add_argument('--vm-prior-exclude', dest='vm_prior_exclude', metavar='JSON',
 	               help='json list of target addresses to leave out (anycast)')
 	p.add_argument('--budgets', help='explicit comma list, e.g. 1500,3000,6000')
@@ -2024,18 +2046,45 @@ def build_configured_comparator(s):
 	gc.measurement_converter_mode = s['converter_mode']
 	gc.post_report = s['post_report']
 	gc.max_rtt_ms = s['max_rtt_ms']
+	def _load_prior():
+		import json as _json
+		excl = (_json.load(open(s['vm_prior_exclude']))
+		        if s['vm_prior_exclude'] else ())
+		sp = os.path.join(os.path.dirname(s['vm_prior']), 'shared_paths.json')
+		sp = sp if (s['shared_path'] and os.path.exists(sp)) else None
+		if s['shared_path'] and sp is None:
+			print("!!! shared-path collapsing is ON but no shared_paths.json sits "
+			      f"next to {s['vm_prior']} — VM readings are NOT collapsed "
+			      "(run internet_gmaps/vm_campaign/shared_paths.py)", flush=True)
+		pr, locs = load_vm_prior(s['vm_prior'], s['prior_vms'], excl, shared_paths=sp)
+		return pr, locs, bool(sp)
+
 	world_fn = os.environ.get('GEOLOC_WORLD')
 	if world_fn:
 		w = pickle.load(open(world_fn, 'rb'))
-		gc.target_data, gc.experiment_meta = w['target_data'], w['meta']
+		gc.target_data, gc.experiment_meta = w['target_data'], dict(w['meta'])
 		gc._subsampled = True
+		if s['vm_prior']:
+			# a pinned world keeps its probes, targets and RIPE pings; the
+			# free VM prior is re-derived under the current prior settings
+			vm_prior, vm_locs, shared = _load_prior()
+			attach_prior(gc.target_data, vm_prior, vm_locs)
+			vp = dict(gc.experiment_meta.get('vm_prior') or {})
+			vp.update(file=s['vm_prior'], vms_per_target=s['prior_vms'],
+			          n_vms=len(gc.target_data['prior_meas']), shared_path=shared)
+			gc.experiment_meta['vm_prior'] = vp
+			print(f"vm prior re-attached to pinned world: {vp['n_vms']} VMs, "
+			      f"shared-path collapsing {'on' if shared else 'OFF'}", flush=True)
+			# the re-priored world is this run's world: snapshot it under the
+			# run's own name so post-hoc tools (dashboard) find the right prior
+			wfn = os.path.join(CACHE_DIR, f"world_{_shape_name(gc.experiment_meta, s['n_sources'])}{s['tag']}.pkl")
+			if os.path.abspath(wfn) != os.path.abspath(world_fn):
+				_dump_atomic({'target_data': gc.target_data,
+				              'meta': gc.experiment_meta}, wfn)
 	else:
 		gc.load_target_measurement_data()
 		if s['vm_prior']:
-			import json as _json
-			excl = (_json.load(open(s['vm_prior_exclude']))
-			        if s['vm_prior_exclude'] else ())
-			vm_prior, vm_locs = load_vm_prior(s['vm_prior'], s['prior_vms'], excl)
+			vm_prior, vm_locs, shared = _load_prior()
 			have = {t for d in vm_prior.values() for t in d}
 			gc.target_data = restrict_to_targets(gc.target_data, have)
 			gc.target_data, n_bad = drop_sol_sources(gc.target_data)
@@ -2059,7 +2108,7 @@ def build_configured_comparator(s):
 			gc.experiment_meta['vm_prior'] = {
 				'file': s['vm_prior'], 'vms_per_target': s['prior_vms'],
 				'n_vms': len(gc.target_data['prior_meas']),
-				'sol_sources_dropped': n_bad}
+				'sol_sources_dropped': n_bad, 'shared_path': shared}
 		if s['max_best_rtt_ms']:
 			td = gc.target_data
 			best = {}
@@ -2101,7 +2150,8 @@ def build_configured_comparator(s):
 	polish = 'incremental' if fast else 'full'
 	fiber_model = (make_fiber_model(gc.target_data, s['tag'],
 	                                slope=s['fiber_slope'],
-	                                offset_ms=s['fiber_offset_ms'])
+	                                offset_ms=s['fiber_offset_ms'],
+	                                traceroute=s['traceroute'])
 	               if s['fiber'] else None)
 	oracle = Perfect_Geolocator(converter_mode=s['oracle_converter'])
 	oracle.n_srcs_to_consider = s['oracle_candidates']
@@ -2270,17 +2320,18 @@ def build_configured_comparator(s):
 			Perfect_Geolocator(converter_mode=s['oracle_converter'],
 			                   name='smart_perfect_prior', use_prior=True),
 		]
-	# Base-latency-model variants of the reference method: exact copies of
-	# hetero_trust with rtt_model swapped (model_twins) — straight-line
-	# distance, and the traceroute-learned sink-tree model when its place
-	# table exists (python sink_tree_rtt.py).  Neither has fiber snapping.
-	# They exist only when the reference arm does: there is deliberately no
-	# way to build them under --no-fiber (the old hand-built greedy_strict_*
-	# arms let whole experiments run without the method).
-	from sink_tree_rtt import SinkTreeRtt, MATRIX_NPZ
-	_alt = {'geo': GeodesicRtt(slope=s['fiber_slope'])}
-	if os.path.exists(MATRIX_NPZ):
-		_alt['sink'] = SinkTreeRtt(slope=s['fiber_slope'])
+	# Switch-off copies of the reference arm (model_twins: pickle copies of
+	# hetero_trust whose ONLY difference is the latency model object):
+	#   hetero_trust_notr     the fiber model without traceroute corrections
+	#   hetero_trust_nofiber  ABLATION: straight-line distance, no fiber
+	#                         floor, no fiber snapping
+	# There is one latency model (FiberFloorRtt); these exist to measure
+	# what each switch buys, and only when the reference arm is built.
+	_alt = {'nofiber': GeodesicRtt(slope=s['fiber_slope'])}
+	if fiber_model is not None and getattr(fiber_model, 'corrections', None):
+		_plain = pickle.loads(pickle.dumps(fiber_model))
+		_plain.corrections = None
+		_alt['notr'] = _plain
 	geolocators += model_twins(geolocators, _alt)
 	if s['prior_grid']:
 		# Regularization grid over the STRICT product base (all arms
@@ -2337,14 +2388,16 @@ def build_configured_comparator(s):
 		if 'reference' in keep:
 			keep.discard('reference')
 			keep |= set(REFERENCE_ARMS)
-		gone = sorted(k for k in keep if k.startswith('greedy_strict_'))
+		gone = sorted(k for k in keep if k.startswith('greedy_strict_')
+		              or '_geo' in k and k.startswith('hetero')
+		              or '_sink' in k)
 		if gone:
 			raise SystemExit(
-				f"{gone}: removed 2026-11-27. They were hand-built stand-ins for "
-				f"the reference method. Use hetero_trust_geo / hetero_trust_sink "
-				f"(exact copies of hetero_trust with the base model swapped; need "
-				f"fiber on and --noise-model asymmetric) next to "
-				f"--strategies reference.")
+				f"{gone}: removed 2026-11-27. There is one latency model now: "
+				f"the fiber model, with traceroute corrections on by default. "
+				f"Use --strategies reference, plus hetero_trust_notr (corrections "
+				f"off) or hetero_trust_nofiber (straight-line ablation) to "
+				f"measure a switch.")
 	else:
 		# The standard figure is exactly four lines: the full-featured
 		# fiber greedy, its geodesic twin (identical learner/selection,

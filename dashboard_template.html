@@ -128,8 +128,8 @@ const ARMS = Object.keys(D.arms);
 const S = { arm: null, cmp: '', b: 0, t: null, cause: null, q: '', sort: 'err', dir: -1, stat: 'median' };
 try { const s = JSON.parse(localStorage.getItem('gri') || '{}'); if (D.arms[s.arm]) S.arm = s.arm; if (D.arms[s.cmp]) S.cmp = s.cmp } catch (e) {}
 const MODEL = { fiber: 'fiber model + fiber snapping (reference method)', sink: 'traceroute model, no fiber snapping', geo: 'straight-line distance, no fiber' };
-const HAS_REF = ARMS.some(a => D.arms[a].model === 'fiber');
-if (!S.arm) S.arm = ['hetero_trust_prior', 'heteroscedasticity_prior', 'hetero_trust', 'heteroscedasticity'].find(a => D.arms[a]) || ARMS.find(a => D.arms[a].model === 'fiber' && D.arms[a].use_prior) || ARMS.find(a => D.arms[a].kind === 'greedy' && D.arms[a].use_prior) || ARMS.find(a => D.arms[a].kind === 'greedy') || ARMS[0];
+const HAS_REF = ARMS.some(a => String(D.arms[a].model || '').startsWith('fiber'));
+if (!S.arm) S.arm = ['hetero_trust_prior', 'heteroscedasticity_prior', 'hetero_trust', 'heteroscedasticity'].find(a => D.arms[a]) || ARMS.find(a => String(D.arms[a].model || '').startsWith('fiber') && D.arms[a].use_prior) || ARMS.find(a => D.arms[a].kind === 'greedy' && D.arms[a].use_prior) || ARMS.find(a => D.arms[a].kind === 'greedy') || ARMS[0];
 if (!S.cmp) S.cmp = ARMS.find(a => a.startsWith('smart_perfect') && D.arms[a].use_prior === D.arms[S.arm].use_prior) || '';
 S.b = D.arms[S.arm].budgets.length - 1;
 const N = id => D.nodes[id], name = id => N(id)[0], isVM = id => N(id)[3] === 1;
@@ -167,7 +167,7 @@ const mean = a => a.reduce((x, y) => x + y, 0) / a.length;
 function controls() {
   $('#worldline').textContent = `${D.targets.length} targets, ${D.meta.n_sources ?? '?'} probes` + (D.meta.vm_prior ? `, free prior from ${D.meta.vm_prior.n_vms} cloud VMs (${D.meta.vm_prior.vms_per_target} per target)` : '') + ` · ${D.run_file || ''}`;
   const arm = $('#arm'), cmp = $('#cmp'); arm.innerHTML = ''; cmp.innerHTML = '<option value="">none</option>';
-  const lab = a => esc(a) + (D.arms[a].model ? ' · ' + ({ fiber: 'fiber', sink: 'traceroute', geo: 'straight-line' })[D.arms[a].model] : '');
+  const lab = a => esc(a) + (D.arms[a].model ? ' · ' + ({ 'fiber+tr': 'fiber + traceroute', fiber: 'fiber, no traceroute', sink: 'traceroute only (old)', geo: 'straight-line ablation' })[D.arms[a].model] : '');
   for (const a of ARMS) { arm.append(el('option', { value: a }, lab(a))); cmp.append(el('option', { value: a }, lab(a))) }
   if (D.live) { const L = D.live, lb = $('#livebar'); lb.hidden = false;
     const done = Object.keys(L.arms).filter(a => L.arms[a] >= L.total), going = Object.keys(L.arms).filter(a => L.arms[a] < L.total);

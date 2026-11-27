@@ -232,6 +232,9 @@ def arm_model(name, pd=None):
 	sink-tree, no snapping), 'geo' (straight-line, no snapping), or None for
 	arms that do not model latency.  Read from the run record when the
 	harness stored it, else from the arm's name (records before 2026-11-27)."""
+	ft = (pd or {}).get('model_features')
+	if ft:
+		return ('fiber+tr' if ft.get('traceroute') else 'fiber') if ft.get('fiber') else 'geo'
 	rec = (pd or {}).get('rtt_model')
 	if rec:
 		return {'FiberFloorRtt': 'fiber', 'SinkTreeRtt': 'sink', 'GeodesicRtt': 'geo'}.get(rec, rec)
@@ -268,7 +271,7 @@ def run_summary(run_fn):
 	            prior=(meta.get('vm_prior') or {}).get('n_vms'), rtt_cap=meta.get('max_best_rtt_ms'),
 	            ppt=b / max(n_t, 1), prior0=prior0, our=(our_best, ours[our_best]) if our_best else None,
 	            walk=walk, oracle=oracle, best=best, n_arms=len(pdall),
-	            reference=any(arm_model(k, v) == 'fiber' for k, v in pdall.items()),
+	            reference=any(str(arm_model(k, v)).startswith('fiber') for k, v in pdall.items()),
 	            our_model=arm_model(our_best, pdall[our_best]) if our_best else None)
 
 

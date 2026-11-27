@@ -422,6 +422,55 @@ _FIBER_ESTIMATORS: dict[str, Any] = {}
 DEFAULT_FIBER_SLOPE = 1.3   # validated inflation over the raw floor (atlas)
 
 
+class PlaceCorrections:
+    """Traceroute-learned additive corrections to the fiber floor, between
+    "places" (the located cities of the anchor-mesh traceroutes).
+
+    delta[p, q] (ms) = what the sink-tree model learned for routes from a
+    node at place p toward a node at place q, MINUS its own fiber prior for
+    that pair; zero where no route was observed.  A point belongs to a place
+    when it lies within `radius_km` of it; points near no place get no
+    correction.  Built by sink_tree_rtt.py; loaded once per process."""
+
+    _TABLES: dict = {}
+
+    def __init__(self, npz: str, radius_km: float = 100.0) -> None:
+        z = np.load(npz)
+        la, lo = np.radians(z['lat']), np.radians(z['lon'])
+        self.xyz = np.stack([np.cos(la) * np.cos(lo), np.cos(la) * np.sin(lo), np.sin(la)], axis=-1)
+        self.delta = np.asarray(z['delta'], dtype=np.float32)
+        self.cos_r = math.cos(radius_km / 6371.0)
+        self._memo: dict = {}
+
+    @classmethod
+    def get(cls, npz: str, radius_km: float = 100.0) -> 'PlaceCorrections':
+        key = (npz, radius_km)
+        t = cls._TABLES.get(key)
+        if t is None:
+            t = cls._TABLES[key] = cls(npz, radius_km)
+        return t
+
+    def places_of(self, lats, lons) -> np.ndarray:
+        """Nearest place index per point, -1 where none is within radius."""
+        la, lo = np.radians(np.asarray(lats, dtype=float)), np.radians(np.asarray(lons, dtype=float))
+        u = np.stack([np.cos(la) * np.cos(lo), np.cos(la) * np.sin(lo), np.sin(la)], axis=-1)
+        out = np.empty(len(u), dtype=np.int64)
+        for a in range(0, len(u), 4096):
+            d = u[a:a + 4096] @ self.xyz.T
+            i = np.argmax(d, axis=1)
+            out[a:a + 4096] = np.where(d[np.arange(len(i)), i] >= self.cos_r, i, -1)
+        return out
+
+    def place_of(self, loc: LatLon) -> int:
+        key = (float(loc[0]), float(loc[1]))
+        p = self._memo.get(key)
+        if p is None:
+            if len(self._memo) > 500_000:
+                self._memo.clear()
+            p = self._memo[key] = int(self.places_of([key[0]], [key[1]])[0])
+        return p
+
+
 class FiberFloorRtt(RttModel):
     """slope × fiber_floor(vp, loc) + offset_ms, floors from an
     internet_gmaps FloorEstimator / PolicyFloorEstimator.
@@ -443,6 +492,14 @@ class FiberFloorRtt(RttModel):
     speed — the only finite admissible bound left (floor ≥ geodesic
     always); the atlas simply has nothing to say there.
 
+    Traceroute corrections (`corrections=<npz>`, the canonical model has
+    them ON): base = max(slope × floor + delta[place(vp), place(loc)],
+    floor) + offset_ms — a learned route may be slower than the sloped
+    floor, or faster down to the physical floor itself, never below it.
+    Applied identically in base_ms, base_ms_rows and node_bases, so fiber
+    snapping scores nodes under the same corrected base.  With no table, or
+    where delta is zero, values are bit-identical to the uncorrected model.
+
     Pickling: pass `estimator_factory` (a picklable zero-arg callable
     rebuilding the estimator) and the instance pickles without the
     estimator or caches; workers rebuild once per process (keyed by
@@ -453,7 +510,8 @@ class FiberFloorRtt(RttModel):
     def __init__(self, estimator=None, vp_locs: list[LatLon] = (),
                  slope: float = DEFAULT_FIBER_SLOPE, offset_ms: float = 0.0,
                  estimator_factory=None, cache_token: str = None,
-                 prior_mu_ms: float = None) -> None:
+                 prior_mu_ms: float = None, corrections: str = None,
+                 corrections_radius_km: float = 100.0) -> None:
         if estimator is None and estimator_factory is None:
             raise ValueError("need an estimator or an estimator_factory")
         self.slope = slope
@@ -473,8 +531,38 @@ class FiberFloorRtt(RttModel):
         self._estimator = estimator
         self._vp_idx: dict = None
         self._floor_cache: dict[tuple, dict[int, float]] = {}
+        self.corrections = corrections
+        self.corrections_radius_km = corrections_radius_km
 
     _FLOOR_CACHE_MAX = 200_000
+
+    @property
+    def features(self) -> dict:
+        """The switches this model runs with (recorded in run records)."""
+        return {'fiber': True, 'snap': True,
+                'traceroute': bool(getattr(self, 'corrections', None))}
+
+    def _corr(self):
+        c = getattr(self, 'corrections', None)
+        return PlaceCorrections.get(c, self.corrections_radius_km) if c else None
+
+    def _delta(self, vp_loc: LatLon, loc: LatLon) -> float:
+        t = self._corr()
+        if t is None:
+            return 0.0
+        ps = t.place_of(vp_loc)
+        if ps < 0:
+            return 0.0
+        pd = t.place_of(loc)
+        return float(t.delta[ps, pd]) if pd >= 0 else 0.0
+
+    def _apply(self, f: float, vp_loc: LatLon, loc: LatLon) -> float:
+        """sloped floor, plus the traceroute correction clamped at the
+        physical floor, plus the fixed offset"""
+        d = self._delta(vp_loc, loc)
+        if d == 0.0:
+            return self.slope * f + self.offset_ms
+        return max(self.slope * f + d, f) + self.offset_ms
 
     @property
     def estimator(self):
@@ -506,6 +594,7 @@ class FiberFloorRtt(RttModel):
         state['_floor_cache'] = {}
         state['_vp_idx'] = None
         state.pop('_node_rows', None)
+        state.pop('_node_place', None)
         if self._factory is not None:
             state['_estimator'] = None
         return state
@@ -597,7 +686,22 @@ class FiberFloorRtt(RttModel):
                 f[bad] = (haversine_grid(vp[0], vp[1], nlat[bad], nlon[bad])
                           / KM_PER_MS)
             rows.append(f)
-        return self.slope * np.vstack(rows) + self.offset_ms
+        F = np.vstack(rows)
+        B = self.slope * F
+        t = self._corr()
+        if t is not None:
+            npl = getattr(self, '_node_place', None)
+            if npl is None:
+                npl = self._node_place = t.places_of(nlat, nlon)
+            ok = npl >= 0
+            for i, vp in enumerate(vp_locs):
+                ps = t.place_of(vp)
+                if ps >= 0 and ok.any():
+                    d = np.zeros(len(npl), dtype=np.float64)
+                    d[ok] = t.delta[ps, npl[ok]]
+                    nz = d != 0.0
+                    B[i, nz] = np.maximum(B[i, nz] + d[nz], F[i, nz])
+        return B + self.offset_ms
 
     def on_infrastructure(self, loc: LatLon) -> bool:
         """Within last-mile reach of any mapped fiber node — the model's
@@ -612,7 +716,7 @@ class FiberFloorRtt(RttModel):
         f = self._floors_at(loc, [v])[v]
         if not math.isfinite(f):
             f = get_distance(vp_loc, loc) / KM_PER_MS
-        return self.slope * f + self.offset_ms
+        return self._apply(f, vp_loc, loc)
 
     def base_ms_rows(self, vp_locs: list[LatLon], loc: LatLon) -> list[float]:
         """base_ms for many VPs at one point — one subset lookup total."""
@@ -623,7 +727,7 @@ class FiberFloorRtt(RttModel):
             f = floors[v]
             if not math.isfinite(f):
                 f = get_distance(vp_loc, loc) / KM_PER_MS
-            out.append(self.slope * f + self.offset_ms)
+            out.append(self._apply(f, vp_loc, loc))
         return out
 
 

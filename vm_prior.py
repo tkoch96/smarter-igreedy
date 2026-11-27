@@ -21,11 +21,22 @@ def vm_location(name, sites):
 	return tuple(sites[m.group(1) if m else name])
 
 
-def load_vm_prior(ping_min_json, top_k=3, exclude=()):
+def load_vm_prior(ping_min_json, top_k=3, exclude=(), shared_paths=None):
 	"""-> (prior_meas, vm_locs).  Keeps, per target, the `top_k` lowest-RTT VMs
-	(top_k=None keeps all).  `exclude`: target ids to skip (anycast)."""
+	(top_k=None keeps all).  `exclude`: target ids to skip (anycast).
+
+	`shared_paths`: {target: {"traced": [vm, ...], "groups": [[vm, ...], ...]}}
+	from vm_campaign/shared_paths.py (or its json path).  A group is a set of
+	VMs whose traceroutes reach the target over the same long link: only its
+	lowest-RTT VM is kept.  A VM with no traceroute to the target cannot be
+	shown to be a separate path, so it is not added as one.  The top_k are
+	chosen among what is left, so the prior holds independent paths instead
+	of several views of one.  The lowest-RTT VM of a target is always kept;
+	targets with no traceroutes at all keep the plain top_k."""
 	P = json.load(open(ping_min_json))
 	sites = json.load(open(SITES_JSON))
+	if isinstance(shared_paths, str):
+		shared_paths = json.load(open(shared_paths))
 	exclude = set(exclude)
 	by_dst = {}
 	for vm, d in P.items():
@@ -35,6 +46,23 @@ def load_vm_prior(ping_min_json, top_k=3, exclude=()):
 	prior, locs = {}, {}
 	for dst, lst in by_dst.items():
 		lst.sort()
+		sp = shared_paths.get(dst) if shared_paths else None
+		if sp and sp['traced']:
+			traced = set(sp['traced'])
+			group = {vm: i for i, g in enumerate(sp['groups']) for vm in g}
+			seen, kept = set(), []
+			for rtt, vm in lst:
+				if kept and vm not in traced:
+					continue
+				g = group.get(vm)
+				if g is not None:
+					if g in seen:
+						continue
+					seen.add(g)
+				elif not kept and vm not in traced:
+					pass                      # untraced lowest-RTT VM: kept, forms no group
+				kept.append((rtt, vm))
+			lst = kept
 		for rtt, vm in (lst if top_k is None else lst[:top_k]):
 			key = f'vm:{vm}'
 			prior.setdefault(key, {})[dst] = [rtt]
