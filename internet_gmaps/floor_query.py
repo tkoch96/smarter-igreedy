@@ -373,13 +373,8 @@ class PolicyFloorEstimator:
             self._fields.move_to_end((v, sig))
             return f
         path = self._cache_path(v, sig)
-        # Disk-cached fields are memory-mapped, not read: a query touches a
-        # few dozen of a field's ~30k nodes, and the pages are shared by
-        # every worker process through the OS page cache.  Same bytes, so
-        # the same floors (2026-11-27: whole-file reads on LRU misses were
-        # 10-19% of a fiber arm's time).
         if path is not None and path.exists():
-            f = np.asarray(np.load(path, mmap_mode="r"))
+            f = self._load_field(path)
         else:
             f = self._compute_field(v, cc).astype(self.field_dtype, copy=False)
             if path is not None:
@@ -388,12 +383,36 @@ class PolicyFloorEstimator:
                 with open(tmp, "wb") as fh:
                     np.save(fh, f)
                 os.replace(tmp, path)
-                f = np.asarray(np.load(path, mmap_mode="r"))
         self._fields[(v, sig)] = f
         if (self.max_cached_fields is not None
                 and len(self._fields) > self.max_cached_fields):
             self._fields.popitem(last=False)
         return f
+
+    def _load_field(self, path):
+        """np.load for a cached field without re-parsing the .npy header on
+        every LRU miss (its ast-based parse was most of a load): every field
+        of an estimator has the same dtype and length, so the header layout
+        learned from the first file is reused whenever the file size matches;
+        anything else goes through np.load.  Same bytes, same floors.
+        (Not memory-mapped: Python's mmap keeps one file descriptor per
+        mapping, and thousands of cached fields exhaust the limit.)"""
+        lay = getattr(self, "_npy_layout", None)
+        with open(path, "rb") as fh:
+            if lay is not None and os.fstat(fh.fileno()).st_size == lay[0]:
+                fh.seek(lay[1])
+                return np.fromfile(fh, dtype=lay[2], count=lay[3])
+            major, _ = np.lib.format.read_magic(fh)
+            read = (np.lib.format.read_array_header_1_0 if major == 1
+                    else np.lib.format.read_array_header_2_0)
+            shape, fortran, dtype = read(fh)
+            off = fh.tell()
+            if len(shape) == 1 and not dtype.hasobject:
+                size = os.fstat(fh.fileno()).st_size
+                if size == off + shape[0] * dtype.itemsize:
+                    self._npy_layout = (size, off, dtype, shape[0])
+                    return np.fromfile(fh, dtype=dtype, count=shape[0])
+        return np.load(path)
 
     def _stack(self, sig, cc, vp_indices):
         # a list, not a vstack: _expand_floor gathers only the candidate nodes

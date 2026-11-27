@@ -323,3 +323,28 @@ class TestLazyClassFields:
         assert len(calls) == pfe.n_vps
         pfe.policy_floor_ms(0.0, 4.4)       # XX class -> one more round
         assert len(calls) == 2 * pfe.n_vps
+
+
+def test_cached_fields_load_identically_and_hold_no_file_descriptors(tmp_path):
+    """2026-11-27: the fast cached-field reader must return exactly what
+    np.load returns, and must not keep a descriptor per field (a
+    memory-mapped version ran a worker out of file handles at LRU 2048)."""
+    import os
+    from floor_query import PolicyFloorEstimator
+    est = PolicyFloorEstimator.__new__(PolicyFloorEstimator)
+    rng = np.random.default_rng(0)
+    paths = []
+    for i in range(300):
+        a = rng.random(5000).astype(np.float32)
+        a[rng.integers(5000, size=5)] = np.inf
+        p = tmp_path / f"pfield_{i}.npy"
+        np.save(p, a)
+        paths.append(p)
+    odd = tmp_path / "odd.npy"
+    np.save(odd, rng.random(77))                       # different length and dtype: falls back to np.load
+    fds = len(os.listdir('/dev/fd'))
+    held = [est._load_field(p) for p in paths] + [est._load_field(odd)]
+    assert len(os.listdir('/dev/fd')) <= fds + 2
+    for p, got in zip(paths + [odd], held):
+        ref = np.load(p)
+        assert got.dtype == ref.dtype and np.array_equal(got, ref)
