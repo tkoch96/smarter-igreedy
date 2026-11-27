@@ -29,7 +29,7 @@ import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 IGM = os.path.dirname(HERE)
 sys.path.insert(0, IGM); sys.path.insert(0, os.path.dirname(IGM)); sys.path.insert(0, HERE)
-from sink_tree import SinkTreeModel, SLACK                    # noqa: E402
+from sink_tree import SinkTreeModel, SLACK, edges_of          # noqa: E402
 from eval_sink_tree import setup                              # noqa: E402
 
 K_FOLDS = 5
@@ -187,24 +187,86 @@ def main():
             if sum(1 for r in rel if r[1].startswith('same destination')) >= N_REL:
                 break
         related[i] = rel
-    need = set(cases) | {j for r in related.values() for j, _ in r}
+    # ---- citations: the training traceroutes each leg of the guessed route was learned from
+    nn = len(P.node_place)
+    epath, eu, ev = edges_of(P.nodes, P.off)
+    ekey = eu.astype(np.int64) * nn + ev; eorder = np.argsort(ekey); esk = ekey[eorder]
+    pkey = P.node_place[eu].astype(np.int64) * nn + ev; porder = np.argsort(pkey); psk = pkey[porder]
+    dnode = P.dst_node[P.dst]; dst_as = P.node_as[dnode]; dst_cc = np.asarray(P.dst_cc)[P.dst]
+    fold = R['fold']
+    def cite(i, a, b, how):
+        """-> (tier, n in tier, n any destination, example path ids) for leg a->b of pair i's guessed route"""
+        if how == 'prior':
+            return 'none', 0, 0, []
+        k = a * nn + b; lo, hi = np.searchsorted(esk, k), np.searchsorted(esk, k, 'right'); js = np.unique(epath[eorder[lo:hi]])
+        by_place = False
+        if not len(js) or how == 'place':
+            k = int(P.node_place[a]) * nn + b; lo, hi = np.searchsorted(psk, k), np.searchsorted(psk, k, 'right')
+            js2 = np.unique(epath[porder[lo:hi]])
+            if len(js2) > len(js):
+                js, by_place = js2, True
+        js = js[(fold[js] != fold[i]) & ok[js]]
+        if not len(js):
+            return 'none', 0, 0, []
+        dn = dnode[i]
+        for tier, m in (('dst', dnode[js] == dn), ('as', dst_as[js] == dst_as[i]), ('cc', dst_cc[js] == dst_cc[i])):
+            if m.any():
+                sel = js[m]; break
+        else:
+            tier, sel = 'any', js
+        sel = sel[np.argsort(P.rtt[sel])]
+        return tier + ('+place' if by_place else ''), int(len(sel)), int(len(js)), [int(x) for x in sel[:2]]
+    cites = {}
+    for i in cases:
+        seq, hows = R['routes'].get(i, (np.zeros(0, int), []))[:2]
+        cites[i] = [cite(i, int(seq[k]), int(seq[k + 1]), hows[k]) for k in range(len(seq) - 1)]
+    need = set(cases) | {j for r in related.values() for j, _ in r} | {c[3][0] for cs in cites.values() for c in cs if c[3]}
     raw = {}
     for ln, line in enumerate(gzip.open(os.path.join(D, 'paths.jsonl.gz'), 'rt')):
         if ln in need:
             raw[ln] = json.loads(line)
             if len(raw) == len(need):
                 break
+    vmloc = {}
+    vfn = os.path.join(IGM, 'vm_campaign', 'run5', 'vm_locations.json')
+    if os.path.exists(vfn):
+        vmloc = json.load(open(vfn))
+    def row(h):
+        if h is None:
+            return None
+        lab = h.get('city') or ''
+        if lab and h.get('cc'):
+            lab += ', ' + h['cc']
+        if h.get('loc_src') == 'vm':
+            v = vmloc.get(h['ip'])
+            lab = 'near VM %s' % lab.replace('vm:', '') + (' (%.1f ms)' % v[1] if v else '')
+        src = {'ipmap': 'db', 'vm': 'vm', 'rtt': 'anchor'}.get(h.get('loc_src'), '')
+        return [h['ip'], round(h['rtt'], 1), as_label(h['as']) if h.get('as') else '', lab, src, 1 if h.get('keep') else 0]
     def hops_of(j):
-        out = []
+        return [row(h) for h in raw[j]['hops']]
+    def place_rtts(j):
+        """RTT at the first used hop of each place on path j (source 0, destination the end-to-end RTT)"""
+        out = {}
         for h in raw[j]['hops']:
-            if h is None:
-                out.append(None); continue
-            lab = h.get('city') or ''
-            if lab and h.get('cc'):
-                lab += ', ' + h['cc']
-            src = {'ipmap': 'db', 'vm': 'vm', 'rtt': 'anchor'}.get(h.get('loc_src'), '')
-            out.append([h['ip'], round(h['rtt'], 1), as_label(h['as']) if h.get('as') else '', lab.replace('vm:', 'near VM '), src, 1 if h.get('keep') else 0])
+            if h and h.get('lat') is not None and h.get('keep'):
+                out.setdefault((round(h['lat'], 3), round(h['lon'], 3)), round(h['rtt'], 1))
         return out
+    def excerpt(j, pa, pb):
+        """the stretch of traceroute j around its step from place pa to place pb: (first hop number, rows)"""
+        H = raw[j]['hops']; ka = (round(float(pts[pa][0]), 3), round(float(pts[pa][1]), 3)); kb = (round(float(pts[pb][0]), 3), round(float(pts[pb][1]), 3))
+        pl = [((round(h['lat'], 3), round(h['lon'], 3)) if (h and h.get('lat') is not None and h.get('keep')) else None) for h in H]
+        seen_a = pa == int(P.node_place[P.src_node[P.src[j]]]); a = -1; b = None
+        for k, q in enumerate(pl):
+            if q == ka:
+                seen_a = True; a = k
+            elif q == kb and seen_a:
+                b = k; break
+        if b is None:
+            b = len(H) - 1 if pb == int(P.node_place[P.dst_node[P.dst[j]]]) else None
+        if b is None:
+            return 1, []
+        lo, hi = max(0, a - 1), min(len(H), b + 2)
+        return lo + 1, [row(h) for h in H[lo:hi]]
 
     # ---- fiber path between the endpoints
     from fiber_graph import FiberGraph
@@ -225,18 +287,30 @@ def main():
         s, d = int(P.src[i]), int(P.dst[i])
         S, Dn = host(sprobe[s], P.src_node[s]), host(dprobe[d], P.dst_node[d])
         seq, hows, fl, co = R['routes'].get(i, (np.zeros(0, int), [], np.zeros(0), np.zeros(0)))
-        route = []
+        route = []; cum = 0.0
         for k, nd in enumerate(seq):
             pl = int(P.node_place[nd])
-            route.append(dict(p=pname[pl].replace('vm:', ''), lat=round(float(pts[pl][0]), 2), lon=round(float(pts[pl][1]), 2), asn=as_label(P.node_as[nd]),
-                              how=(hows[k - 1] if k else ''), floor=(round(float(fl[k - 1]), 1) if k else None), cost=(round(float(co[k - 1]), 1) if k else None)))
+            r = dict(p=pname[pl].replace('vm:', ''), lat=round(float(pts[pl][0]), 2), lon=round(float(pts[pl][1]), 2), asn=as_label(P.node_as[nd]),
+                     how=(hows[k - 1] if k else ''), floor=(round(float(fl[k - 1]), 1) if k else None), cost=(round(float(co[k - 1]), 1) if k else None))
+            if k:
+                cum += float(co[k - 1]); r['cum'] = round(cum, 1)
+                tier, n_t, n_all, ex = cites[i][k - 1]
+                r['cite'] = dict(tier=tier, n=n_t, n_all=n_all)
+                if ex:
+                    j = ex[0]; first, rows = excerpt(j, int(P.node_place[seq[k - 1]]), pl)
+                    r['cite'].update(s=host(sprobe[int(P.src[j])], P.src_node[int(P.src[j])])['name'], d=host(dprobe[int(P.dst[j])], P.dst_node[int(P.dst[j])])['name'],
+                                     dasn=as_label(P.node_as[P.dst_node[int(P.dst[j])]]), rtt=round(float(P.rtt[j]), 1), first=first, hops=rows)
+            route.append(r)
         try:
             fms, fpath = floor_path_ms(graph, (S['lat'], S['lon']), (Dn['lat'], Dn['lon']))
         except Exception:
             fms, fpath = float('nan'), []
         own_nodes = P.path_nodes(i)
+        prt = place_rtts(i)
         own = [dict(p=pname[int(P.node_place[nd])], lat=round(float(pts[int(P.node_place[nd])][0]), 2), lon=round(float(pts[int(P.node_place[nd])][1]), 2),
-                    asn=as_label(P.node_as[nd])) for nd in own_nodes]
+                    asn=as_label(P.node_as[nd]),
+                    rtt=(0.0 if q == 0 else round(float(P.rtt[i]), 1) if q == len(own_nodes) - 1 else prt.get((round(float(pts[int(P.node_place[nd])][0]), 3), round(float(pts[int(P.node_place[nd])][1]), 3)))))
+               for q, nd in enumerate(own_nodes)]
         out_cases.append(dict(
             i=int(i), cat=cat[i], s=S, d=Dn, km=round(float(gc_km((S['lat'], S['lon']), (Dn['lat'], Dn['lon'])))),
             rtt=round(float(P.rtt[i]), 1), rev=(round(float(rev[i]), 1) if np.isfinite(rev[i]) else None), floor=round(float(direct[i]), 1), fib=round(float(fib[i]), 1), pred=round(float(pred[i]), 1),
