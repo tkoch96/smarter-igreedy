@@ -39,6 +39,8 @@ import hashlib
 import os
 from pathlib import Path
 
+import weakref
+
 import numpy as np
 from scipy.sparse import csr_matrix
 from scipy.sparse.csgraph import dijkstra
@@ -49,29 +51,67 @@ DEFAULT_DIRECT_KM_MAX = 300.0
 DEFAULT_LASTMILE_KM_MAX = 300.0
 
 
+_KD_MEMO_MAX = 400_000
+_KD_MEMOS = weakref.WeakKeyDictionary()   # graph -> {(lat, lon, k_prev, k, lastmile): stage}
+
+
+def _kd_stage(graph, lat, lon, k_prev, k, lastmile_km_max):
+    """One expansion stage of the KD-tree lookup for a query point: the
+    candidate nodes ranked k_prev..k that lie within last-mile reach, their
+    last-mile RTTs, and the distance of the k-th node.  Depends only on the
+    point, so scalar queries are memoized on the graph (exact keys): the
+    geolocation hot path asks about the same hypothesis point once per
+    candidate VP, and the tree query was a fifth of a fiber arm's time
+    (profiled 2026-11-27).  Values are identical with or without the memo."""
+    scalar = isinstance(lat, (float, int)) and isinstance(lon, (float, int))   # np.float64 is a float
+    if scalar:
+        memo = _KD_MEMOS.get(graph)
+        if memo is None:
+            memo = _KD_MEMOS[graph] = {}
+        key = (float(lat), float(lon), k_prev, k, lastmile_km_max)
+        hit = memo.get(key)
+        if hit is not None:
+            return hit
+    chord, idx = graph.kdtree.query(geo.unit_xyz(lat, lon), k=k)
+    chord, idx = np.atleast_1d(chord), np.atleast_1d(idx)
+    km = geo.chord_to_km(chord[k_prev:])
+    within = km <= lastmile_km_max
+    out = (idx[k_prev:][within], geo.rtt_ms(km[within]), float(km[-1]))
+    if scalar:
+        if len(memo) >= _KD_MEMO_MAX:
+            memo.clear()
+        memo[key] = out
+    return out
+
+
 def _expand_floor(graph, vp_lat, vp_lon, fields, lat, lon,
                   direct_km_max, lastmile_km_max):
     """Stage-2 lookup shared by FloorEstimator and PolicyFloorEstimator:
     KD-tree candidate expansion with the admissible stopping rule, over
-    precomputed per-VP distance fields (shape (n_vps, n_nodes))."""
+    precomputed per-VP distance fields — a (n_vps, n_nodes) array, or a
+    sequence of n_vps (n_nodes,) arrays (then only the candidate nodes are
+    gathered; stacking whole fields per query was another fifth of a fiber
+    arm's time)."""
     d_direct = geo.haversine_km(vp_lat, vp_lon, lat, lon)
     best = np.where(d_direct <= direct_km_max, geo.rtt_ms(d_direct), np.inf)
 
     n = graph.n_nodes
     if n == 0:
         return best
-    xyz = geo.unit_xyz(lat, lon)
+    stacked = isinstance(fields, np.ndarray)
     k_prev, k = 0, min(16, n)
     while True:
-        chord, idx = graph.kdtree.query(xyz, k=k)
-        chord, idx = np.atleast_1d(chord), np.atleast_1d(idx)
-        km = geo.chord_to_km(chord[k_prev:])
-        within = km <= lastmile_km_max
-        if np.any(within):
-            lastmile = geo.rtt_ms(km[within])
-            cand = fields[:, idx[k_prev:][within]] + lastmile[None, :]
+        ix, lastmile, km_last = _kd_stage(graph, lat, lon, k_prev, k, lastmile_km_max)
+        if len(ix):
+            if stacked:
+                at = fields[:, ix]
+            elif len(fields) == 1:           # the hot path asks one VP at a time
+                at = fields[0][ix][None, :]
+            else:
+                at = np.stack([f[ix] for f in fields])
+            cand = at + lastmile[None, :]
             best = np.minimum(best, cand.min(axis=1))
-        if k >= n or km[-1] > lastmile_km_max or geo.rtt_ms(km[-1]) >= best.max():
+        if k >= n or km_last > lastmile_km_max or geo.rtt_ms(km_last) >= best.max():
             return best
         k_prev, k = k, min(2 * k, n)
 
@@ -333,8 +373,13 @@ class PolicyFloorEstimator:
             self._fields.move_to_end((v, sig))
             return f
         path = self._cache_path(v, sig)
+        # Disk-cached fields are memory-mapped, not read: a query touches a
+        # few dozen of a field's ~30k nodes, and the pages are shared by
+        # every worker process through the OS page cache.  Same bytes, so
+        # the same floors (2026-11-27: whole-file reads on LRU misses were
+        # 10-19% of a fiber arm's time).
         if path is not None and path.exists():
-            f = np.load(path)
+            f = np.asarray(np.load(path, mmap_mode="r"))
         else:
             f = self._compute_field(v, cc).astype(self.field_dtype, copy=False)
             if path is not None:
@@ -343,6 +388,7 @@ class PolicyFloorEstimator:
                 with open(tmp, "wb") as fh:
                     np.save(fh, f)
                 os.replace(tmp, path)
+                f = np.asarray(np.load(path, mmap_mode="r"))
         self._fields[(v, sig)] = f
         if (self.max_cached_fields is not None
                 and len(self._fields) > self.max_cached_fields):
@@ -350,7 +396,8 @@ class PolicyFloorEstimator:
         return f
 
     def _stack(self, sig, cc, vp_indices):
-        return np.vstack([self._field(v, sig, cc) for v in vp_indices])
+        # a list, not a vstack: _expand_floor gathers only the candidate nodes
+        return [self._field(v, sig, cc) for v in vp_indices]
 
     # -- queries -----------------------------------------------------------
 
