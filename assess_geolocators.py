@@ -1986,8 +1986,12 @@ def replot_run(run_pkl, settings):
 # greedy with fiber snapping.  `--strategies reference` expands to these, and
 # a run without any of them gets a loud banner (CLAUDE.md, "The reference
 # method").  2026-11-27: a week of VM-prior runs used --no-fiber stand-ins.
-REFERENCE_ARMS = ('heteroscedasticity', 'hetero_trust')
-MODEL_TWIN_BASE = 'hetero_trust'
+# ONE arm is the method (Tom, 2026-11-27: "there is just 1 arm").  Everything
+# else in the lineup is a baseline, the oracle, or a switch-off copy of this
+# arm that is only built when asked for by name.
+METHOD_ARM = 'heteroscedasticity'
+REFERENCE_ARMS = (METHOD_ARM,)
+MODEL_TWIN_BASE = METHOD_ARM
 
 
 def model_twins(geolocators, models, base_name=MODEL_TWIN_BASE):
@@ -2321,9 +2325,9 @@ def build_configured_comparator(s):
 			                   name='smart_perfect_prior', use_prior=True),
 		]
 	# Switch-off copies of the reference arm (model_twins: pickle copies of
-	# hetero_trust whose ONLY difference is the latency model object):
-	#   hetero_trust_notr     the fiber model without traceroute corrections
-	#   hetero_trust_nofiber  ABLATION: straight-line distance, no fiber
+	# the method arm whose ONLY difference is the latency model object):
+	#   heteroscedasticity_notr     the fiber model without traceroute corrections
+	#   heteroscedasticity_nofiber  ABLATION: straight-line distance, no fiber
 	#                         floor, no fiber snapping
 	# There is one latency model (FiberFloorRtt); these exist to measure
 	# what each switch buys, and only when the reference arm is built.
@@ -2395,8 +2399,8 @@ def build_configured_comparator(s):
 			raise SystemExit(
 				f"{gone}: removed 2026-11-27. There is one latency model now: "
 				f"the fiber model, with traceroute corrections on by default. "
-				f"Use --strategies reference, plus hetero_trust_notr (corrections "
-				f"off) or hetero_trust_nofiber (straight-line ablation) to "
+				f"Use --strategies reference, plus heteroscedasticity_notr (corrections "
+				f"off) or heteroscedasticity_nofiber (straight-line ablation) to "
 				f"measure a switch.")
 	else:
 		# The standard figure is exactly four lines: the full-featured

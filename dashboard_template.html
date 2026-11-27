@@ -129,7 +129,7 @@ const S = { arm: null, cmp: '', b: 0, t: null, cause: null, q: '', sort: 'err', 
 try { const s = JSON.parse(localStorage.getItem('gri') || '{}'); if (D.arms[s.arm]) S.arm = s.arm; if (D.arms[s.cmp]) S.cmp = s.cmp } catch (e) {}
 const MODEL = { fiber: 'fiber model + fiber snapping (reference method)', sink: 'traceroute model, no fiber snapping', geo: 'straight-line distance, no fiber' };
 const HAS_REF = ARMS.some(a => String(D.arms[a].model || '').startsWith('fiber'));
-if (!S.arm) S.arm = ['hetero_trust_prior', 'heteroscedasticity_prior', 'hetero_trust', 'heteroscedasticity'].find(a => D.arms[a]) || ARMS.find(a => String(D.arms[a].model || '').startsWith('fiber') && D.arms[a].use_prior) || ARMS.find(a => D.arms[a].kind === 'greedy' && D.arms[a].use_prior) || ARMS.find(a => D.arms[a].kind === 'greedy') || ARMS[0];
+if (!S.arm) S.arm = ['heteroscedasticity_prior', 'heteroscedasticity', 'hetero_trust_prior', 'hetero_trust'].find(a => D.arms[a]) || ARMS.find(a => String(D.arms[a].model || '').startsWith('fiber') && D.arms[a].use_prior) || ARMS.find(a => D.arms[a].kind === 'greedy' && D.arms[a].use_prior) || ARMS.find(a => D.arms[a].kind === 'greedy') || ARMS[0];
 if (!S.cmp) S.cmp = ARMS.find(a => a.startsWith('smart_perfect') && D.arms[a].use_prior === D.arms[S.arm].use_prior) || '';
 S.b = D.arms[S.arm].budgets.length - 1;
 const N = id => D.nodes[id], name = id => N(id)[0], isVM = id => N(id)[3] === 1;

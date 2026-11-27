@@ -37,12 +37,15 @@ force-included baselines in every run and figure.
 
 ### The reference method — what "our method" means in any result
 
-"Our method" is the **fiber-model product-likelihood greedy with fiber
-snapping**: the `heteroscedasticity` arm and its proximity variants
-(`hetero_trust`, `hetero_near`, `hetero_descend`), built in
-`build_configured_comparator` when fiber is on (the default) and
-`--noise-model asymmetric` is passed. Fiber snapping (ALGORITHM.md §3)
-is what keeps estimates on infrastructure instead of mid-ocean; it only
+"Our method" is ONE arm: **`heteroscedasticity`** (`METHOD_ARM` in
+`assess_geolocators.py`) — the fiber-model product-likelihood greedy with
+fiber snapping, traceroute corrections on, run with `--noise-model
+asymmetric` and, where a VM prior exists, as `heteroscedasticity_prior`.
+A run shows that arm next to the baselines and the oracle. Variants
+(`hetero_trust`, `hetero_near`, `hetero_descend`, the `_notr` / `_nofiber`
+switch-off copies) are experiments: build them only when the question is
+about that one difference, and say so. Fiber snapping (ALGORITHM.md §3) is
+what keeps estimates on infrastructure instead of mid-ocean; it only
 exists on the fiber model.
 
 Rules that follow (each one was broken on 2026-11-26/27, when a week of
@@ -63,8 +66,8 @@ and were shown as "our greedy"):
    and shared-path collapsing of VM readings lives in the prior loader
    (`vm_campaign/shared_paths.py`; `--no-shared-path`). Never add a
    second `RttModel` beside it. To measure a switch, use the copies
-   `model_twins` makes of the reference arm: `hetero_trust_notr`
-   (corrections off) and `hetero_trust_nofiber` (straight-line ablation,
+   `model_twins` makes of the method arm: `heteroscedasticity_notr`
+   (corrections off) and `heteroscedasticity_nofiber` (straight-line ablation,
    never a default), or `prior_twins` for the VM prior. Never retype an
    arm's constructor arguments into a new arm.
 4. **Before building anything, grep for it.** The arm list, ALGORITHM.md
