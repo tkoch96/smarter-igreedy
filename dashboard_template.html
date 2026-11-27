@@ -74,6 +74,7 @@ canvas#map { display: block; width: 100%; height: 380px; touch-action: none; cur
 .sect { margin-top: 16px }
 .replay { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 4px 0 8px } .replay input[type=range] { flex: 1 1 140px; min-width: 100px; accent-color: var(--selection) } .replay .pos { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums }
 .rpcap { flex-basis: 100%; border-left: 3px solid var(--selection); padding: 2px 0 2px 12px; margin-top: 4px; max-width: 75ch; min-height: 5.5em }
+.copy { font: inherit; font-size: 12px; margin-left: 6px; padding: 0 4px; border: 1px solid var(--line); border-radius: 4px; background: var(--panel); color: var(--muted); cursor: pointer; opacity: .55 } tr:hover .copy, .copy:focus-visible, .kv .copy { opacity: 1 }
 .note { font-size: 12px; color: var(--muted); margin: 6px 0 0; max-width: 75ch }
 svg text { font-family: var(--sans); font-size: 11px; fill: var(--muted) }
 .empty { color: var(--muted); padding: 30px 10px; text-align: center }
@@ -242,6 +243,8 @@ function rows() {
   const A = D.arms[S.arm], C = S.cmp && D.arms[S.cmp], cb = C && Math.min(S.b, C.budgets.length - 1);
   return D.targets.map((T, i) => { const c = kase(S.arm, S.b, i); return { i, id: T.id, cc: T.cc, err: c.err, d0: c.err - A.err[0][i], dc: C ? c.err - C.err[cb][i] : null, floor: c.floor, heldBest: c.heldBest, bestRtt: c.bestRtt, pings: c.pings, cause: c.cause, viol: c.viol } });
 }
+function copyText(t, btn) { const done = () => { if (btn) { const o = btn.textContent; btn.textContent = '✓'; setTimeout(() => btn.textContent = o, 900) } };
+  if (navigator.clipboard && isSecureContext) navigator.clipboard.writeText(t).then(done, () => {}); else { const a = el('textarea', { style: 'position:fixed;opacity:0' }); a.value = t; document.body.append(a); a.select(); try { document.execCommand('copy'); done() } catch (e) {} a.remove() } }
 function table() {
   let rs = rows().filter(r => (!S.cause || r.cause === S.cause) && (!S.q || r.id.includes(S.q) || (r.cc || '').toLowerCase().includes(S.q)));
   rs.sort((a, b) => { const x = a[S.sort], y = b[S.sort]; return (x == null) - (y == null) || (typeof x === 'string' ? x.localeCompare(y) : x - y) * S.dir });
@@ -249,8 +252,13 @@ function table() {
   $('#ttable thead').innerHTML = '<tr>' + COLS.map(([k, l, n]) => `<th class="sort${n ? ' num' : ''}" data-k="${k}">${l}${S.sort === k ? (S.dir < 0 ? ' ↓' : ' ↑') : ''}</th>`).join('') + '</tr>';
   for (const th of $('#ttable thead').querySelectorAll('th')) th.onclick = () => { const k = th.dataset.k; if (S.sort === k) S.dir = -S.dir; else { S.sort = k; S.dir = k === 'id' || k === 'cc' || k === 'cause' ? 1 : -1 } table() };
   const sg = x => x == null ? '–' : `<span class="${x > 50 ? 'bad' : x < -50 ? 'good' : ''}">${x > 0 ? '+' : ''}${km(x)}</span>`;
-  $('#ttable tbody').innerHTML = rs.map(r => `<tr class="row${r.i === S.t ? ' sel' : ''}" data-i="${r.i}" tabindex="0"><td class="mono">${esc(r.id)}</td><td>${esc(r.cc || '')}</td><td class="num">${km(r.err)}</td><td class="num">${sg(r.d0)}</td><td class="num">${sg(r.dc)}</td><td class="num">${km(r.floor)}</td><td class="num">${km(r.heldBest)}</td><td class="num">${ms(r.bestRtt)}</td><td class="num">${r.pings}</td><td><span class="tag"><span class="dot c-${r.cause}"></span>${CAUSE[r.cause]}${r.viol ? ' <span class="bad" title="estimate lies outside a disc it holds">⚠</span>' : ''}</span></td></tr>`).join('') || `<tr><td colspan="10" class="empty">No targets match.</td></tr>`;
-  for (const tr of $('#ttable tbody').querySelectorAll('tr.row')) { const go = () => { S.t = +tr.dataset.i; table(); detail() }; tr.onclick = go; tr.onkeydown = e => { if (e.key === 'Enter') go() } }
+  $('#ttable tbody').innerHTML = rs.map(r => `<tr class="row${r.i === S.t ? ' sel' : ''}" data-i="${r.i}" tabindex="0"><td class="mono">${esc(r.id)}<button class="copy" data-c="${esc(r.id)}" aria-label="Copy ${esc(r.id)}" title="Copy address">⧉</button></td><td>${esc(r.cc || '')}</td><td class="num">${km(r.err)}</td><td class="num">${sg(r.d0)}</td><td class="num">${sg(r.dc)}</td><td class="num">${km(r.floor)}</td><td class="num">${km(r.heldBest)}</td><td class="num">${ms(r.bestRtt)}</td><td class="num">${r.pings}</td><td><span class="tag"><span class="dot c-${r.cause}"></span>${CAUSE[r.cause]}${r.viol ? ' <span class="bad" title="estimate lies outside a disc it holds">⚠</span>' : ''}</span></td></tr>`).join('') || `<tr><td colspan="10" class="empty">No targets match.</td></tr>`;
+  for (const tr of $('#ttable tbody').querySelectorAll('tr.row')) { const go = () => { const i = +tr.dataset.i; if (i === S.t) return; S.t = i; for (const x of $('#ttable tbody').querySelectorAll('tr.sel')) x.classList.remove('sel'); tr.classList.add('sel'); detail() };
+    // a drag (selecting text to copy) or a click that leaves text selected is not a row pick
+    let down = null; tr.onmousedown = e => { down = [e.clientX, e.clientY] };
+    tr.onclick = e => { const moved = down && Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 4; if (moved || String(getSelection())) return; if (e.target.closest('.copy')) return; go() };
+    tr.onkeydown = e => { if (e.key === 'Enter') go() } }
+  for (const b of $('#ttable tbody').querySelectorAll('.copy')) b.onclick = e => { e.stopPropagation(); copyText(b.dataset.c, b) };
 }
 
 /* ---------- what should we have measured: rank unpinged probes by how much of the still-possible region their reading rules out ---------- */
@@ -304,7 +312,7 @@ function detail() {
   const nb = nextBest(T, c);
   const mu = A.mu_t && A.mu_t[T.id], sg = A.sig_t && A.sig_t[T.id];
   box.innerHTML = `<h2>Case file</h2>
-    <div class="kv"><span>Target <b>${esc(T.id)}</b>${T.cc ? ' · ' + esc(T.cc) : ''}</span><span>Truth <b>${T.lat.toFixed(2)}, ${T.lon.toFixed(2)}</b></span><span>Estimate <b>${c.est ? c.est[0].toFixed(2) + ', ' + c.est[1].toFixed(2) : '–'}</b></span><span>Error <b>${km(c.err)} km</b></span>${cc ? `<span>${esc(S.cmp)} <b>${km(cc.err)} km</b></span>` : ''}<span>Probes available <b>${T.n_avail}</b></span>${mu != null ? `<span title="fitted at the last checkpoint of the run">Model offset / sigma for target (end of run) <b>${ms(mu)} / ${ms(sg)} ms</b></span>` : ''}</div>
+    <div class="kv"><span>Target <b>${esc(T.id)}</b><button class="copy" id="cpT" data-c="${esc(T.id)}" aria-label="Copy ${esc(T.id)}" title="Copy address">⧉</button>${T.cc ? ' · ' + esc(T.cc) : ''}</span><span>Truth <b>${T.lat.toFixed(2)}, ${T.lon.toFixed(2)}</b></span><span>Estimate <b>${c.est ? c.est[0].toFixed(2) + ', ' + c.est[1].toFixed(2) : '–'}</b></span><span>Error <b>${km(c.err)} km</b></span>${cc ? `<span>${esc(S.cmp)} <b>${km(cc.err)} km</b></span>` : ''}<span>Probes available <b>${T.n_avail}</b></span>${mu != null ? `<span title="fitted at the last checkpoint of the run">Model offset / sigma for target (end of run) <b>${ms(mu)} / ${ms(sg)} ms</b></span>` : ''}</div>
     <div class="verdict ${c.cause}"><span class="tag" style="font-weight:600"><span class="dot c-${c.cause}"></span>${CAUSE[c.cause]}</span><br>${verdict(T, c)}</div>
     <div class="replay"><button class="btn" id="rpToggle" aria-pressed="false">Replay step by step</button><span id="rpCtl" hidden style="display:contents"><button class="btn" id="rpPrev" aria-label="Previous step">◀</button><button class="btn" id="rpPlay">Play</button><button class="btn" id="rpNext" aria-label="Next step">▶</button><input type="range" id="rpRange" min="0" max="${Ps.length}" value="0" aria-label="Replay step"><span class="pos" id="rpPos"></span></span><div class="rpcap" id="rpCap" hidden></div></div>
     <div class="mapwrap"><canvas id="map" tabindex="0" aria-label="Map of the target, its estimate, vantage points and measurement discs"></canvas><div class="mapbtns"><button class="btn" id="zin" aria-label="Zoom in">+</button><button class="btn" id="zout" aria-label="Zoom out">−</button><button class="btn" id="zfit">Fit</button><button class="btn" id="zworld">World</button></div></div>
@@ -316,7 +324,9 @@ function detail() {
       <div class="scroll short"><table><thead><tr><th class="num">Rank</th><th>Probe</th><th class="num">To truth km</th><th class="num">RTT ms</th><th class="num">Disc radius km</th><th class="num">Rules out</th><th class="num">Typical error after, km</th></tr></thead><tbody>${nb.picks.map((x, i) => `<tr><td class="num">${i + 1}</td><td class="mono">${esc(name(x.n))}</td><td class="num">${km(x.dt)}</td><td class="num">${ms(x.r)}</td><td class="num">${km(x.r * 100)}</td><td class="num ${x.cut >= 0.5 ? 'good' : x.cut < 0.05 ? 'warn' : ''}">${Math.round(100 * x.cut)}%</td><td class="num">${km(x.after)}</td></tr>`).join('') || '<tr><td colspan="7" class="empty">Every listed probe has been pinged.</td></tr>'}</tbody></table></div>
       <p class="note">Each row asks: if we pinged this probe and got its real RTT, how much of the region that is still possible (inside every disc we hold) would its disc remove? "Typical error after" is the average distance from the truth over what would remain. Uses true RTTs, so this is hindsight, not something a strategy could know. Green numbered rings on the map are these probes; the green dashed line is the disc of rank 1.${nb.picks.length && nb.picks[0].cut < 0.05 ? ' <b>Nothing available rules out more than 5%: no ping would have helped much here.</b>' : ''}</p></div>
     <div class="sect"><h2>Left on the table: closer probes that were not pinged (${missed.length})</h2><div class="scroll short"><table><thead><tr><th>Probe</th><th class="num">To truth km</th><th class="num">RTT ms</th><th>Would beat best RTT held (${ms(c.bestRtt)} ms)</th></tr></thead><tbody>${missed.map(x => `<tr><td class="mono">${esc(name(x[0]))}</td><td class="num">${km(x[2])}</td><td class="num">${ms(x[1])}</td><td>${x[1] < bestR ? '<span class="good">yes</span>' : '<span class="warn">no — closer but slower</span>'}</td></tr>`).join('') || '<tr><td colspan="4" class="empty">None: nothing available is closer than what is already held.</td></tr>'}</tbody></table></div><p class="note">Only the ${T.cands.length} available probes nearest the true location are listed. Truth is shown for diagnosis; no strategy sees it.</p></div>`;
-  mapSetup(T, c, cc, nb);
+  const caseKey = S.arm + '|' + S.b + '|' + S.t, sameCase = RPS.key === caseKey, sameTarget = RPS.t === S.t;
+  mapSetup(T, c, cc, nb, { keep: sameTarget });
+  $('#cpT').onclick = () => copyText(T.id, $('#cpT'));
   /* ---- replay: one slide per reading, in the order the strategy got them ---- */
   clearInterval(rpTimer); let k = -1;
   const pri = c.H.filter(h => h.prior), nS = Ps.length;
@@ -334,18 +344,22 @@ function detail() {
     if (!h) cap = `<b>Start, before any ping.</b> ` + (pri.length ? `We hold ${pri.length} free reading${pri.length > 1 ? 's' : ''} from cloud VMs: ${pri.slice().sort((a, b) => a.r - b.r).map(x => `${esc(short(name(x.n)))} ${ms(x.r)} ms`).join(', ')}. The fastest bounds the target within ${km(Math.min(...pri.map(x => x.r)) * 100)} km of that VM. ` : 'Nothing is held yet. ') + `Region still possible: <b>${areaTxt(reg.area)}</b>.` + (cs.est ? ` Estimate with 0 pings: <b>${km(cs.err)} km</b> from the truth.` : '');
     else { const before = cs.H.slice(0, -1), b0 = before.length ? Math.min(...before.map(x => x.r)) : Infinity, r0 = regionOf(T, before), cut = r0.area > 0 ? 1 - reg.area / r0.area : 0;
       cap = `<b>Ping ${k} of ${nS} on this target</b> (ping #${(h.i + 1).toLocaleString('en-US')} of the run). Probe <span class="mono">${esc(name(h.n))}</span>, ${km(h.dt)} km from the truth. <b>Why:</b> ${whyText(h)}. <b>Result:</b> ${ms(h.r)} ms, so within ${km(h.r * 100)} km of the probe; ` + (h.r < b0 ? `<span class="good">new lowest RTT</span>${isFinite(b0) ? ` (was ${ms(b0)} ms)` : ''}. ` : `not faster than the best held (${ms(b0)} ms). `) + `Region still possible: ${areaTxt(r0.area)} → <b>${areaTxt(reg.area)}</b> (${cut < 0.005 ? 'nothing ruled out' : 'ruled out ' + Math.round(100 * cut) + '%'}).` + (cs.est ? (cs.exact ? ` Estimate after this ping (recorded at ${A.budgets[cs.bj].toLocaleString('en-US')} pings in the whole run): <b>${km(cs.err)} km</b> from the truth.` : ` No estimate was recorded between this ping and the next one on this target; the map shows the last recorded one (at ${A.budgets[cs.bj].toLocaleString('en-US')} pings, before this ping): ${km(cs.err)} km from the truth.`) : '') }
-    $('#rpCap').innerHTML = cap; $('#rpRange').value = k; $('#rpPos').textContent = `step ${k} of ${nS}`;
+    RPS.k = k; $('#rpCap').innerHTML = cap; $('#rpRange').value = k; $('#rpPos').textContent = `step ${k} of ${nS}`;
     mapSetup(T, cs, cc, null, { hl: h, bj: cs.bj, keep: !first, fitPts });
   }
   const stop = () => { clearInterval(rpTimer); rpTimer = null; if ($('#rpPlay')) $('#rpPlay').textContent = 'Play' };
   const go = (n, first) => { k = Math.max(0, Math.min(nS, n)); show(first) };
   $('#rpToggle').onclick = () => { const on = k < 0; stop(); $('#rpToggle').setAttribute('aria-pressed', on); $('#rpToggle').textContent = on ? 'Exit replay' : 'Replay step by step'; $('#rpCtl').hidden = !on; $('#rpCap').hidden = !on;
-    if (on) go(0, true); else { k = -1; mapSetup(T, c, cc, nb) } };
+    if (on) go(0, true); else { k = -1; RPS.k = -1; mapSetup(T, c, cc, nb, { keep: true }) } };
   $('#rpPrev').onclick = () => { stop(); go(k - 1) }; $('#rpNext').onclick = () => { stop(); go(k + 1) }; $('#rpRange').oninput = e => { stop(); go(+e.target.value) };
   $('#rpPlay').onclick = () => { if (rpTimer) return stop(); if (k >= nS) go(0); $('#rpPlay').textContent = 'Pause';
     rpTimer = setInterval(() => { if (!$('#rpCap') || k >= nS) return stop(); go(k + 1) }, Math.max(150, Math.min(1500, 30000 / Math.max(1, nS)))) };
+  // re-rendering the same case (same strategy, budget, target) puts the slideshow back where it was
+  const resume = sameCase && RPS.k >= 0 ? Math.min(RPS.k, nS) : -1;
+  RPS.key = caseKey; RPS.t = S.t; RPS.k = -1;
+  if (resume >= 0) { $('#rpToggle').setAttribute('aria-pressed', true); $('#rpToggle').textContent = 'Exit replay'; $('#rpCtl').hidden = false; $('#rpCap').hidden = false; go(resume) }
 }
-let rpTimer = null;
+let rpTimer = null; const RPS = { key: null, t: null, k: -1 };
 function regionOf(T, Hh) {                              // area (km²) inside every held disc, by sampling the tightest one
   const H = Hh.slice().sort((a, b) => a.r - b.r); if (!H.length) return { area: 4 * Math.PI * R * R };
   const base = sampleDisc(N(H[0].n)[1], N(H[0].n)[2], H[0].r * 100, 2000), cap = 2 * Math.PI * R * R * (1 - Math.cos(Math.min(Math.PI, H[0].r * 100 / R)));
