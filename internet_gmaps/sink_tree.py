@@ -66,6 +66,29 @@ LEVELS = NODAL + EDGE + OTHER
 NH_NODE = (('n', 'as'), ('n', 'cc'))
 NH_PLACE = (('p', 'dst'), ('p', 'as'), ('p', 'cc'))
 
+# LOCATION-FIRST back-off (Tom, 2026-11-27; the default route guesser).  Routing is mostly about regions, so
+# after the one network-specific fact we trust (this node's observed next hop toward this destination node) every
+# question is asked about PLACES: "how does traffic leaving here get to there?", widening the destination first
+# (the city, then ~500 km, ~1,500 km, ~3,000 km around it) and only then the source (places within ~500 km, then
+# ~1,500 km), finest first; the same questions are asked again at every hop.  Each rung is (source radius km,
+# destination radius km); a step's tag is 'loc:<source radius>:<destination radius>'.
+# This replaced rules keyed on the destination's NETWORK and COUNTRY: a network with sites on several continents
+# (anchor hosts, clouds) sent Sydney -> Hong Kong via Johannesburg, 904 ms predicted for a 126 ms pair.
+# The network-specific question ("what does THIS network do here?") is only asked about the destination's own city:
+# widened to a region it over-fits one carrier's habits (measured 2026-11-27: p99 error 167 ms vs 128 ms without it).
+NET_RADII = (0,)
+# One city has several 'places' (the location database's centre, an anchor's own coordinates, a VM site): within
+# this distance of the destination the route has arrived.  Without it, a route that reached Almaty went on to ask
+# how Almaty reaches Almaty and toured Frankfurt and Singapore (1,079 ms predicted for a 29 ms pair).
+ARRIVE_KM = 50.0
+# A GUESSED step (not one observed for this network and destination) may not end much farther from the destination,
+# in fibre delay, than where it started (at most 1.5x + 10 ms; tried 2026-11-27: a strict no-retreat rule traded
+# over-predictions for under-predictions, this setting had the fewest 100 ms errors of either sign): a chain of individually plausible regional habits otherwise wanders off
+# (Singapore -> Kuala Lumpur via Jakarta, Bali and London, 500 ms for a 7 ms pair).  Observed detours are kept.
+PROGRESS_SLACK_MS = 10.0
+PROGRESS_REL = 0.5
+LOC_LADDER = tuple((rs, rd) for rs in (0, 500, 1500) for rd in (0, 500, 1500, 3000))
+
 
 class Paths:
     """Traced (source host, destination host) pairs as flat arrays.
@@ -112,7 +135,8 @@ def edges_of(nodes, off):
 
 
 class SinkTreeModel:
-    def __init__(self, sigma=None, noise_ms=NOISE_MS, min_count=None, slack=SLACK):
+    def __init__(self, sigma=None, noise_ms=NOISE_MS, min_count=None, slack=SLACK, route='location'):
+        self.route = route                          # 'location' (LOC_LADDER) or 'legacy' (network/country rules)
         self.sigma = dict(SIGMA, **(sigma or {}))
         self.noise = float(noise_ms)
         self.min_count = dict(MIN_COUNT, **(min_count or {}))
@@ -186,7 +210,122 @@ class SinkTreeModel:
         path, u, v = edges_of(nodes, off)
         self._pointers(u, v, P.dst[idx][path])
         self._trees(u, v)
+        self._loc_tables(u, v, P.dst[idx][path])
         return self
+
+    # ------------------------------------------------- location-first routing
+    def _loc_tables(self, u, v, dh):
+        """For every (place left, destination place): the node most often entered next, and how often.
+        Only steps that change place count: what matters is where traffic goes when it leaves a city."""
+        P = self.P; nn = self.n_nodes
+        pts = np.radians(np.asarray(P.meta['places'], dtype=float)); n_pl = len(pts)
+        if getattr(P, '_pdist', None) is None:
+            xyz = np.stack([np.cos(pts[:, 0]) * np.cos(pts[:, 1]), np.cos(pts[:, 0]) * np.sin(pts[:, 1]), np.sin(pts[:, 0])], axis=-1)
+            P._pdist = (6371.0 * np.arccos(np.clip(xyz @ xyz.T, -1.0, 1.0))).astype(np.float32)
+        self.pdist = P._pdist
+        pu = P.node_place[u]; pv = P.node_place[v]; pd = P.node_place[P.dst_node[dh]]
+        m = pu != pv
+        key = (pu[m].astype(np.int64) * n_pl + pd[m]) * nn + v[m]
+        uniq, cnt = np.unique(key, return_counts=True)
+        k = uniq // nn; nxt = uniq % nn
+        order = np.lexsort((-cnt, k)); k, nxt, cnt = k[order], nxt[order], cnt[order]
+        first = np.ones(len(k), dtype=bool); first[1:] = k[1:] != k[:-1]
+        self.N1 = np.full((n_pl, n_pl), -1, dtype=np.int32); self.C1 = np.zeros((n_pl, n_pl), dtype=np.int32)
+        self.N1.reshape(-1)[k[first]] = nxt[first]; self.C1.reshape(-1)[k[first]] = cnt[first]
+        # the same question for THIS network at this place (node = network x place): sparse, keyed (node, destination place)
+        key = (u[m].astype(np.int64) * n_pl + pd[m]) * nn + v[m]
+        uniq, cnt = np.unique(key, return_counts=True)
+        k = uniq // nn; nxt = uniq % nn
+        order = np.lexsort((-cnt, k)); k, nxt, cnt = k[order], nxt[order], cnt[order]
+        first = np.ones(len(k), dtype=bool); first[1:] = k[1:] != k[:-1]
+        self.nk, self.nn1, self.nc1 = k[first], nxt[first].astype(np.int32), cnt[first].astype(np.int32)
+        self._near = {}; self._loc_memo = {}; self._node_memo = {}
+
+    def _within(self, p, r):
+        if r == 0:
+            return np.array([p])
+        key = (p, r); a = self._near.get(key)
+        if a is None:
+            a = self._near[key] = np.flatnonzero(self.pdist[p] <= r)
+        return a
+
+    def _loc_next(self, pu, pd, seen_places=()):
+        """Next node for traffic leaving place pu toward place pd, by the location ladder -> (node, tag) or (None, None)."""
+        memo = not seen_places
+        if memo and (pu, pd) in self._loc_memo:
+            return self._loc_memo[(pu, pd)]
+        out = (None, None); place = self.P.node_place
+        for rs, rd in LOC_LADDER:
+            S = self._within(pu, rs); Dd = self._within(pd, rd)
+            C = self.C1[np.ix_(S, Dd)]; ok = C > 0
+            if not ok.any():
+                continue
+            nx = self.N1[np.ix_(S, Dd)][ok]; w = C[ok]; pl = place[nx]
+            keep = (pl != pu) & (self.P.F[pl, pd] <= self.P.F[pu, pd] * (1.0 + PROGRESS_REL) + PROGRESS_SLACK_MS)
+            if seen_places:
+                keep &= ~np.isin(pl, list(seen_places))
+            if not keep.any():
+                continue
+            nx, w, pl = nx[keep], w[keep], pl[keep]
+            votes = np.bincount(pl, weights=w); best = int(np.argmax(votes))
+            cand = nx[pl == best]; cw = w[pl == best]
+            out = (int(cand[np.argmax(cw)]), 'loc:%d:%d' % (rs, rd)); break
+        if memo:
+            self._loc_memo[(pu, pd)] = out
+        return out
+
+    def _node_next(self, u, pd, seen_places=()):
+        """What THIS network at this place does with traffic for places near pd -> (node, 'net:<destination radius>')."""
+        memo = not seen_places
+        if memo and (u, pd) in self._node_memo:
+            return self._node_memo[(u, pd)]
+        out = (None, None); place = self.P.node_place; n_pl = self.N1.shape[0]; pu = place[u]
+        for rd in NET_RADII:
+            Dd = self._within(pd, rd)
+            q = u * n_pl + Dd.astype(np.int64); j = np.searchsorted(self.nk, q); j[j >= len(self.nk)] = 0
+            ok = self.nk[j] == q
+            if not ok.any():
+                continue
+            nx = self.nn1[j[ok]]; w = self.nc1[j[ok]]; pl = place[nx]
+            keep = (pl != pu) & (self.P.F[pl, pd] <= self.P.F[pu, pd] * (1.0 + PROGRESS_REL) + PROGRESS_SLACK_MS)
+            if seen_places:
+                keep &= ~np.isin(pl, list(seen_places))
+            if not keep.any():
+                continue
+            nx, w, pl = nx[keep], w[keep], pl[keep]
+            votes = np.bincount(pl, weights=w); best = int(np.argmax(votes))
+            cand = nx[pl == best]; cw = w[pl == best]
+            out = (int(cand[np.argmax(cw)]), 'net:%d' % rd); break
+        if memo:
+            self._node_memo[(u, pd)] = out
+        return out
+
+    def walk_loc(self, start, dh, max_steps=40):
+        """Node sequence by the location-first back-off (see LOC_LADDER).  Returns (sequence, tags)."""
+        P = self.P; nn = self.n_nodes; place = P.node_place
+        dn = int(P.dst_node[dh]); pd = int(place[dn])
+        seq = [int(start)]; seen = {int(start)}; seen_pl = {int(place[start])}; how = []
+        while seq[-1] != dn:
+            u = seq[-1]; pu = int(place[u]); nxt = None; tag = None
+            if len(seq) < max_steps:
+                nxt = self._lookup((self.tree_key, self.tree_next, nn), u * nn + dn); tag = 'tree'
+                if nxt is not None and (nxt in seen or (int(place[nxt]) != pu and int(place[nxt]) in seen_pl)):
+                    nxt = None
+                if nxt is None and (pu == pd or self.pdist[pu, pd] <= ARRIVE_KM):
+                    nxt, tag = dn, 'arrive'            # in the destination's city: hand over to its network
+                elif nxt is None:
+                    if nxt is None:
+                        nxt, tag = self._node_next(u, pd)       # this network, here, toward places like that
+                        if nxt is not None and int(place[nxt]) in seen_pl:
+                            nxt, tag = self._node_next(u, pd, frozenset(seen_pl))
+                    if nxt is None:
+                        nxt, tag = self._loc_next(pu, pd)       # any network, here (then nearby), toward places like that
+                        if nxt is not None and int(place[nxt]) in seen_pl:
+                            nxt, tag = self._loc_next(pu, pd, frozenset(seen_pl))
+            if nxt is None:
+                nxt = dn; tag = 'prior'                # no belief at any scope: straight to the destination
+            seq.append(nxt); seen.add(nxt); seen_pl.add(int(place[nxt])); how.append(tag)
+        return seq, how
 
     def _pointers(self, u, v, dh):
         """Most frequently seen next hop per (node identity, destination context)."""
@@ -323,7 +462,7 @@ class SinkTreeModel:
         P = self.P
         nodes, off, hows = [], [0], []
         for s, d in zip(src, dst):
-            seq, how = self.walk(int(P.src_node[s]), int(d))
+            seq, how = (self.walk if self.route == 'legacy' else self.walk_loc)(int(P.src_node[s]), int(d))
             nodes.extend(seq); off.append(len(nodes)); hows.append(how)
         rtt, parts = self.predict_paths(nodes, off, src, dst)
         return rtt, parts, (np.asarray(nodes), np.asarray(off)), hows

@@ -49,7 +49,7 @@ def gc_km(a, b):
     return 12742.0 * np.arcsin(np.sqrt(np.minimum(1.0, h)))
 
 
-def predictions(P, ok, cache):
+def predictions(P, ok, cache, route='location'):
     """Held-out prediction for every usable pair -> dict(pred, parts, fold, routes)."""
     if os.path.exists(cache):
         return pickle.load(open(cache, 'rb'))
@@ -61,7 +61,7 @@ def predictions(P, ok, cache):
     for f in range(K_FOLDS):
         t0 = time.time()
         test = np.flatnonzero(ok & (fold == f)); train = np.flatnonzero(ok & (fold != f))
-        m = SinkTreeModel().fit(P, train)
+        m = SinkTreeModel(route=route).fit(P, train)
         g, gp, (gn, goff), hows = m.predict_pairs(P.src[test], P.dst[test])
         pred[test] = g
         for k in parts:
@@ -116,17 +116,19 @@ def main():
     out_html = sys.argv[2] if len(sys.argv) > 2 else os.path.join(os.path.dirname(IGM), 'figures', 'dashboards', 'latency.html')
     P, direct, via, ok = setup(D)
     n = len(P)
-    R = predictions(P, ok, os.path.join(D, 'latency_heldout_%d.pkl' % n))
+    R = predictions(P, ok, os.path.join(D, 'latency_heldout_%d_location.pkl' % n))
+    R_old = predictions(P, ok, os.path.join(D, 'latency_heldout_%d_legacy.pkl' % n), route='legacy')
+    err_old = np.where(ok, np.where(np.isfinite(R_old['pred']), R_old['pred'], SLACK * direct) - P.rtt, np.nan)
     fib = SLACK * direct
     pred = np.where(np.isfinite(R['pred']), R['pred'], fib)
     err = np.where(ok, pred - P.rtt, np.nan); err_f = np.where(ok, fib - P.rtt, np.nan)
     sc = np.flatnonzero(ok)
-    stat = lambda e: dict(med=float(np.median(np.abs(e))), p90=float(np.percentile(np.abs(e), 90)), w10=float(100 * np.mean(np.abs(e) <= 10)),
+    stat = lambda e: dict(med=float(np.median(np.abs(e))), p90=float(np.percentile(np.abs(e), 90)), p99=float(np.percentile(np.abs(e), 99)), w10=float(100 * np.mean(np.abs(e) <= 10)),
                           w25=float(100 * np.mean(np.abs(e) <= 25)), bias=float(np.median(e)))
     edges = np.arange(-160, 161, 10)
     hist = lambda e: np.histogram(np.clip(e, -159.9, 159.9), bins=edges)[0].tolist()
     summary = dict(max_rtt=MAX_RTT_MS, n_over=int((P.rtt[sc] > MAX_RTT_MS).sum()), n=int(len(sc)), n_anchors=int(len(set(P.meta['src_probe']) | set(P.meta['dst_probe']))), folds=K_FOLDS,
-                   model=stat(err[sc]), fiber=stat(err_f[sc]), edges=edges.tolist(), hist_model=hist(err[sc]), hist_fiber=hist(err_f[sc]),
+                   model=stat(err[sc]), fiber=stat(err_f[sc]), legacy=stat(err_old[sc]), over100=int((err[sc] > 100).sum()), over100_legacy=int((err_old[sc] > 100).sum()), edges=edges.tolist(), hist_model=hist(err[sc]), hist_fiber=hist(err_f[sc]),
                    mean_rtt=float(P.rtt[sc].mean()))
     print('scored pairs %d | fiber x%.1f: median |err| %.1f ms, within 10 ms %.0f%% | model (held out): median |err| %.1f ms, within 10 ms %.0f%%' % (
         len(sc), SLACK, summary['fiber']['med'], summary['fiber']['w10'], summary['model']['med'], summary['model']['w10']), flush=True)
@@ -194,33 +196,36 @@ def main():
     pkey = P.node_place[eu].astype(np.int64) * nn + ev; porder = np.argsort(pkey); psk = pkey[porder]
     dnode = P.dst_node[P.dst]; dst_as = P.node_as[dnode]; dst_cc = np.asarray(P.dst_cc)[P.dst]
     fold = R['fold']
+    if getattr(P, '_pdist', None) is None:              # place-to-place distances (the model builds them when it fits; predictions may be cached)
+        q = np.radians(np.asarray(P.meta['places'], dtype=float))
+        xyz = np.stack([np.cos(q[:, 0]) * np.cos(q[:, 1]), np.cos(q[:, 0]) * np.sin(q[:, 1]), np.sin(q[:, 0])], axis=-1)
+        P._pdist = (6371.0 * np.arccos(np.clip(xyz @ xyz.T, -1.0, 1.0))).astype(np.float32)
+    vorder = np.argsort(ev, kind='stable'); vsk = ev[vorder]
+    dplace = P.node_place[dnode]; eplace = P.node_place[eu]
     def cite(i, a, b, how):
-        """-> (tier, n in tier, n any destination, example path ids) for leg a->b of pair i's guessed route"""
-        if how == 'prior':
-            return 'none', 0, 0, []
-        k = a * nn + b; lo, hi = np.searchsorted(esk, k), np.searchsorted(esk, k, 'right'); js = np.unique(epath[eorder[lo:hi]])
-        by_place = False
-        if not len(js) or how == 'place':
-            k = int(P.node_place[a]) * nn + b; lo, hi = np.searchsorted(psk, k), np.searchsorted(psk, k, 'right')
-            js2 = np.unique(epath[porder[lo:hi]])
-            if len(js2) > len(js):
-                js, by_place = js2, True
-        js = js[(fold[js] != fold[i]) & ok[js]]
-        if not len(js):
-            return 'none', 0, 0, []
-        dn = dnode[i]
-        for tier, m in (('dst', dnode[js] == dn), ('as', dst_as[js] == dst_as[i]), ('cc', dst_cc[js] == dst_cc[i])):
-            if m.any():
-                sel = js[m]; break
+        """Training traceroutes behind leg a->b of pair i's guessed route -> (n matching the rule, example (path id, place the example left))."""
+        if how in ('prior', 'arrive'):
+            return 0, None
+        lo, hi = np.searchsorted(vsk, b), np.searchsorted(vsk, b, 'right'); E = vorder[lo:hi]
+        pa = int(P.node_place[a]); pd_ = int(dplace[i]); pth = epath[E]
+        if how == 'tree':
+            m = (eu[E] == a) & (dnode[pth] == dnode[i])
+        elif how.startswith('net'):
+            m = (eu[E] == a) & (dplace[pth] == pd_)
         else:
-            tier, sel = 'any', js
-        sel = sel[np.argsort(P.rtt[sel])]
-        return tier + ('+place' if by_place else ''), int(len(sel)), int(len(js)), [int(x) for x in sel[:2]]
+            _, rs, rd = how.split(':'); rs, rd = float(rs), float(rd)
+            m = ((eplace[E] == pa) if rs == 0 else (P._pdist[pa, eplace[E]] <= rs)) & ((dplace[pth] == pd_) if rd == 0 else (P._pdist[pd_, dplace[pth]] <= rd))
+        m &= (fold[pth] != fold[i]) & ok[pth]
+        if not m.any():
+            return 0, None
+        E = E[m]; pth = epath[E]
+        best = np.lexsort((P.rtt[pth], P._pdist[pd_, dplace[pth]], P._pdist[pa, eplace[E]]))[0]     # nearest source, then nearest destination
+        return int(len(np.unique(pth))), (int(pth[best]), int(eplace[E[best]]))
     cites = {}
     for i in cases:
         seq, hows = R['routes'].get(i, (np.zeros(0, int), []))[:2]
         cites[i] = [cite(i, int(seq[k]), int(seq[k + 1]), hows[k]) for k in range(len(seq) - 1)]
-    need = set(cases) | {j for r in related.values() for j, _ in r} | {c[3][0] for cs in cites.values() for c in cs if c[3]}
+    need = set(cases) | {j for r in related.values() for j, _ in r} | {c[1][0] for cs in cites.values() for c in cs if c[1]}
     raw = {}
     for ln, line in enumerate(gzip.open(os.path.join(D, 'paths.jsonl.gz'), 'rt')):
         if ln in need:
@@ -294,10 +299,10 @@ def main():
                      how=(hows[k - 1] if k else ''), floor=(round(float(fl[k - 1]), 1) if k else None), cost=(round(float(co[k - 1]), 1) if k else None))
             if k:
                 cum += float(co[k - 1]); r['cum'] = round(cum, 1)
-                tier, n_t, n_all, ex = cites[i][k - 1]
-                r['cite'] = dict(tier=tier, n=n_t, n_all=n_all)
+                n_t, ex = cites[i][k - 1]
+                r['cite'] = dict(n=n_t)
                 if ex:
-                    j = ex[0]; first, rows = excerpt(j, int(P.node_place[seq[k - 1]]), pl)
+                    j, pa_ex = ex; first, rows = excerpt(j, pa_ex, pl)
                     r['cite'].update(s=host(sprobe[int(P.src[j])], P.src_node[int(P.src[j])])['name'], d=host(dprobe[int(P.dst[j])], P.dst_node[int(P.dst[j])])['name'],
                                      dasn=as_label(P.node_as[P.dst_node[int(P.dst[j])]]), rtt=round(float(P.rtt[j]), 1), first=first, hops=rows)
             route.append(r)
