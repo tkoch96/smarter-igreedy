@@ -218,10 +218,14 @@ class SinkTreeModel:
         """For every (place left, destination place): the node most often entered next, and how often.
         Only steps that change place count: what matters is where traffic goes when it leaves a city."""
         P = self.P; nn = self.n_nodes
-        pts = np.radians(np.asarray(P.meta['places'], dtype=float)); n_pl = len(pts)
+        n_pl = int(np.asarray(P.F).shape[0])
         if getattr(P, '_pdist', None) is None:
-            xyz = np.stack([np.cos(pts[:, 0]) * np.cos(pts[:, 1]), np.cos(pts[:, 0]) * np.sin(pts[:, 1]), np.sin(pts[:, 0])], axis=-1)
-            P._pdist = (6371.0 * np.arccos(np.clip(xyz @ xyz.T, -1.0, 1.0))).astype(np.float32)
+            if P.meta and 'places' in P.meta:
+                pts = np.radians(np.asarray(P.meta['places'], dtype=float))
+                xyz = np.stack([np.cos(pts[:, 0]) * np.cos(pts[:, 1]), np.cos(pts[:, 0]) * np.sin(pts[:, 1]), np.sin(pts[:, 0])], axis=-1)
+                P._pdist = (6371.0 * np.arccos(np.clip(xyz @ xyz.T, -1.0, 1.0))).astype(np.float32)
+            else:                                   # no coordinates (synthetic paths): fibre delay as distance, 100 km per ms
+                P._pdist = (np.where(np.isfinite(P.F), P.F, 1e6) * 100.0).astype(np.float32)
         self.pdist = P._pdist
         pu = P.node_place[u]; pv = P.node_place[v]; pd = P.node_place[P.dst_node[dh]]
         m = pu != pv
@@ -311,7 +315,10 @@ class SinkTreeModel:
                 nxt = self._lookup((self.tree_key, self.tree_next, nn), u * nn + dn); tag = 'tree'
                 if nxt is not None and (nxt in seen or (int(place[nxt]) != pu and int(place[nxt]) in seen_pl)):
                     nxt = None
-                if nxt is None and (pu == pd or self.pdist[pu, pd] <= ARRIVE_KM):
+                near = pu == pd or self.pdist[pu, pd] <= ARRIVE_KM
+                if nxt is not None and near and nxt != dn and self.pdist[int(place[nxt]), pd] > ARRIVE_KM:
+                    nxt = None                         # already in the destination's city: do not follow a pointer out of it
+                if nxt is None and near:
                     nxt, tag = dn, 'arrive'            # in the destination's city: hand over to its network
                 elif nxt is None:
                     if nxt is None:

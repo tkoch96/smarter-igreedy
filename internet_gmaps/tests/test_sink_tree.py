@@ -90,7 +90,9 @@ def test_held_out_pair_inherits_the_shared_edge():
     m = SinkTreeModel(min_count=QUIET).fit(P)
     rtt, parts, (nodes, off), how = m.predict_pairs([7], [0])
     assert list(nodes) == [7, H2, G, D0]           # joined the tree through its known neighbour H2
-    assert how[0][0] == 'neighbour' and how[0][1:] == ['tree', 'tree']
+    # same route as before; under the location-first guesser (default since 2026-11-27) the first step is tagged as
+    # 'this network, toward this destination city' instead of the legacy 'neighbour' rule
+    assert how[0][0] == 'net:0' and how[0][1:] == ['tree', 'tree']
     floor = P.F[1, 2] + P.F[2, 4] + P.F[4, 5]
     assert hub_of(7) == H2
     assert abs(rtt[0] - (SLACK * floor + EDGE_MS)) < 8.0
