@@ -6,8 +6,8 @@ Question: given two anchors of known location, predict their RTT WITHOUT that pa
 measurements.  Every anchor pair is scored held out: pairs are split into 5 folds by
 UNORDERED pair (so a->b and b->a are always held out together), the sink-tree model
 (internet_gmaps/sink_tree.py: fiber floor + routes, node and edge delays learned from the
-other folds' traceroutes) is fitted on four folds and predicts the fifth with the route read
-off its trees ("route guessed" in eval_sink_tree.py).
+other folds' traceroutes) is fitted on four folds and predicts the fifth with a guessed route:
+the middle prediction of several candidate routes (sink_tree.STITCH_K; route='ensemble').
 
 The page lists the worst pairs and, per pair, shows: the fiber path between the endpoints,
 the route the model chose and where each millisecond of the prediction comes from, the pair's
@@ -49,7 +49,7 @@ def gc_km(a, b):
     return 12742.0 * np.arcsin(np.sqrt(np.minimum(1.0, h)))
 
 
-def predictions(P, ok, cache, route='location'):
+def predictions(P, ok, cache, route='ensemble'):
     """Held-out prediction for every usable pair -> dict(pred, parts, fold, routes)."""
     if os.path.exists(cache):
         return pickle.load(open(cache, 'rb'))
@@ -116,9 +116,11 @@ def main():
     out_html = sys.argv[2] if len(sys.argv) > 2 else os.path.join(os.path.dirname(IGM), 'figures', 'dashboards', 'latency.html')
     P, direct, via, ok = setup(D)
     n = len(P)
-    R = predictions(P, ok, os.path.join(D, 'latency_heldout_%d_location.pkl' % n))
-    R_old = predictions(P, ok, os.path.join(D, 'latency_heldout_%d_legacy.pkl' % n), route='legacy')
-    err_old = np.where(ok, np.where(np.isfinite(R_old['pred']), R_old['pred'], SLACK * direct) - P.rtt, np.nan)
+    R = predictions(P, ok, os.path.join(D, 'latency_heldout_%d_ensemble.pkl' % n))
+    held = lambda name: np.where(ok, np.where(np.isfinite(name['pred']), name['pred'], SLACK * direct) - P.rtt, np.nan)
+    # earlier route guessers, for comparison only: the network/country rules, and one location-first walk per pair
+    err_old = held(predictions(P, ok, os.path.join(D, 'latency_heldout_%d_legacy.pkl' % n), route='legacy'))
+    err_one = held(predictions(P, ok, os.path.join(D, 'latency_heldout_%d_location.pkl' % n), route='location'))
     fib = SLACK * direct
     pred = np.where(np.isfinite(R['pred']), R['pred'], fib)
     err = np.where(ok, pred - P.rtt, np.nan); err_f = np.where(ok, fib - P.rtt, np.nan)
@@ -128,7 +130,8 @@ def main():
     edges = np.arange(-160, 161, 10)
     hist = lambda e: np.histogram(np.clip(e, -159.9, 159.9), bins=edges)[0].tolist()
     summary = dict(max_rtt=MAX_RTT_MS, n_over=int((P.rtt[sc] > MAX_RTT_MS).sum()), n=int(len(sc)), n_anchors=int(len(set(P.meta['src_probe']) | set(P.meta['dst_probe']))), folds=K_FOLDS,
-                   model=stat(err[sc]), fiber=stat(err_f[sc]), legacy=stat(err_old[sc]), over100=int((err[sc] > 100).sum()), over100_legacy=int((err_old[sc] > 100).sum()), edges=edges.tolist(), hist_model=hist(err[sc]), hist_fiber=hist(err_f[sc]),
+                   model=stat(err[sc]), fiber=stat(err_f[sc]), legacy=stat(err_old[sc]), single=stat(err_one[sc]), over100=int((err[sc] > 100).sum()), over100_legacy=int((err_old[sc] > 100).sum()),
+                   over100_single=int((err_one[sc] > 100).sum()), under100=int((err[sc] < -100).sum()), under100_single=int((err_one[sc] < -100).sum()), edges=edges.tolist(), hist_model=hist(err[sc]), hist_fiber=hist(err_f[sc]),
                    mean_rtt=float(P.rtt[sc].mean()))
     print('scored pairs %d | fiber x%.1f: median |err| %.1f ms, within 10 ms %.0f%% | model (held out): median |err| %.1f ms, within 10 ms %.0f%%' % (
         len(sc), SLACK, summary['fiber']['med'], summary['fiber']['w10'], summary['model']['med'], summary['model']['w10']), flush=True)
@@ -206,6 +209,8 @@ def main():
         """Training traceroutes behind leg a->b of pair i's guessed route -> (n matching the rule, example (path id, place the example left))."""
         if how in ('prior', 'arrive'):
             return 0, None
+        if how.startswith('own:'):                      # a step of this source's own traced path to another destination
+            return 1, (int(how[4:]), int(P.node_place[a]))
         lo, hi = np.searchsorted(vsk, b), np.searchsorted(vsk, b, 'right'); E = vorder[lo:hi]
         pa = int(P.node_place[a]); pd_ = int(dplace[i]); pth = epath[E]
         if how == 'tree':
@@ -304,7 +309,8 @@ def main():
                 if ex:
                     j, pa_ex = ex; first, rows = excerpt(j, pa_ex, pl)
                     r['cite'].update(s=host(sprobe[int(P.src[j])], P.src_node[int(P.src[j])])['name'], d=host(dprobe[int(P.dst[j])], P.dst_node[int(P.dst[j])])['name'],
-                                     dasn=as_label(P.node_as[P.dst_node[int(P.dst[j])]]), rtt=round(float(P.rtt[j]), 1), first=first, hops=rows)
+                                     dasn=as_label(P.node_as[P.dst_node[int(P.dst[j])]]), rtt=round(float(P.rtt[j]), 1), first=first, hops=rows,
+                                     dkm=round(float(P._pdist[int(dplace[j]), int(dplace[i])]), 0))
             route.append(r)
         try:
             fms, fpath = floor_path_ms(graph, (S['lat'], S['lon']), (Dn['lat'], Dn['lon']))

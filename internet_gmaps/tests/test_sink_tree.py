@@ -90,9 +90,14 @@ def test_held_out_pair_inherits_the_shared_edge():
     m = SinkTreeModel(min_count=QUIET).fit(P)
     rtt, parts, (nodes, off), how = m.predict_pairs([7], [0])
     assert list(nodes) == [7, H2, G, D0]           # joined the tree through its known neighbour H2
-    # same route as before; under the location-first guesser (default since 2026-11-27) the first step is tagged as
-    # 'this network, toward this destination city' instead of the legacy 'neighbour' rule
-    assert how[0][0] == 'net:0' and how[0][1:] == ['tree', 'tree']
+    # same route under every guesser.  The location walk tags the first step 'this network, toward this destination
+    # city'; the default (several candidate routes, middle prediction; 2026-11-30) may report the same route as
+    # stitched from source 7's own traced path to another destination ('own:<path index>').
+    assert (how[0][0] == 'net:0' or how[0][0].startswith('own:')) and how[0][1:] == ['tree', 'tree']
+    assert m.last_n_routes[0] > 1                  # the walk plus at least one stitched route
+    m1 = SinkTreeModel(min_count=QUIET, route='location').fit(P)
+    rtt1, _, (nodes1, _), how1 = m1.predict_pairs([7], [0])
+    assert list(nodes1) == [7, H2, G, D0] and how1[0] == ['net:0', 'tree', 'tree'] and abs(rtt1[0] - rtt[0]) < 1e-6
     floor = P.F[1, 2] + P.F[2, 4] + P.F[4, 5]
     assert hub_of(7) == H2
     assert abs(rtt[0] - (SLACK * floor + EDGE_MS)) < 8.0

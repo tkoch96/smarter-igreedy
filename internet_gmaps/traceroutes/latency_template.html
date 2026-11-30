@@ -96,7 +96,7 @@ td.wrap { white-space: normal; min-width: 180px }
 <div class="summary">
   <div class="panel">
     <div class="kpis" id="kpis"></div>
-    <p class="note">Every pair is predicted without its own measurements: pairs are split five ways, with a→b and b→a always held out together, and the model is fitted on the other four parts. "Fiber only" is 1.3 × the fiber-path delay between the two anchors. "Model" adds what the traceroutes of other pairs taught: the route, and delays per network location and per link. Where no traceroute gives the next hop for this network and destination, the route is guessed by location: how does traffic leave this city for that city, then for the area around it (500, 1,500, 3,000 km), then from the area around this city; asked again at every hop. "Old route rule" is the previous guesser, which keyed on the network and country of the destination.</p>
+    <p class="note">Every pair is predicted without its own measurements: pairs are split five ways, with a→b and b→a always held out together, and the model is fitted on the other four parts. "Fiber only" is 1.3 × the fiber-path delay between the two anchors. "Model" adds what the traceroutes of other pairs taught: the route, and delays per network location and per link. Where no traceroute gives the next hop for this network and destination, the route is guessed by location: how does traffic leave this city for that city, then for the area around it (500, 1,500, 3,000 km), then from the area around this city; asked again at every hop. Because one guessed route is often wrong, the model also builds up to five more from the source's own traced paths to the destinations nearest this one (each followed until it meets a network location known to carry traffic to this destination), and predicts with the middle one of all candidates; that route is the one shown. "One guessed route" is the location rule alone. "Old route rule" is the earlier guesser, which keyed on the network and country of the destination.</p>
   </div>
   <div class="panel">
     <h2>Prediction error, all pairs</h2>
@@ -125,7 +125,7 @@ const ms = x => x == null || !isFinite(x) ? '–' : (Math.abs(x) < 10 ? x.toFixe
 const sgn = x => (x > 0 ? '+' : x < 0 ? '−' : '') + ms(Math.abs(x));
 const km = x => Math.round(x).toLocaleString('en-US');
 const CAT = { all: 'All', low: 'Model too low', high: 'Model too high', sample: 'Random sample' };
-const howShort = h => !h ? 'source' : h === 'tree' ? 'observed: this network, this destination' : h === 'prior' ? 'no knowledge: straight to the destination' : h === 'arrive' ? "in the destination's city" : h.startsWith('net') ? 'this network, toward this destination city' : (() => { const [, rs, rd] = h.split(':').map(Number); return (rs ? `places within ${rs.toLocaleString('en-US')} km of here` : 'this city') + ' → ' + (rd ? `within ${rd.toLocaleString('en-US')} km of the destination` : 'the destination city') })();
+const howShort = h => !h ? 'source' : h.startsWith('own') ? "this source's own traced path to a nearby destination" : h === 'tree' ? 'observed: this network, this destination' : h === 'prior' ? 'no knowledge: straight to the destination' : h === 'arrive' ? "in the destination's city" : h.startsWith('net') ? 'this network, toward this destination city' : (() => { const [, rs, rd] = h.split(':').map(Number); return (rs ? `places within ${rs.toLocaleString('en-US')} km of here` : 'this city') + ' → ' + (rd ? `within ${rd.toLocaleString('en-US')} km of the destination` : 'the destination city') })();
 const S = { cat: 'all', q: '', sort: 'abs', dir: -1, c: null };
 D.cases.forEach((c, k) => { c.k = k; c.err = c.pred - c.rtt; c.abs = Math.abs(c.err); c.ferr = c.fib - c.rtt; c.from = c.s.name; c.to = c.d.name; c.revv = c.rev == null ? -1 : c.rev });
 
@@ -135,11 +135,11 @@ function summary() {
   const s = D.summary;
   $('#sub').textContent = `${s.n.toLocaleString('en-US')} anchor pairs between ${s.n_anchors} RIPE anchors, each predicted held out · mean measured RTT ${ms(s.mean_rtt)} ms · built ${D.built}`;
   const k = (v, l, d) => `<div class="kpi"><div class="v">${v}</div><div class="l">${l}</div><div class="d sub">${d}</div></div>`;
-  $('#kpis').innerHTML = k(ms(s.model.med) + ' ms', 'Median error, model', 'fiber only ' + ms(s.fiber.med) + ' · old route rule ' + ms(s.legacy.med))
-    + k(Math.round(s.model.w10) + '%', 'Within 10 ms, model', 'fiber only ' + Math.round(s.fiber.w10) + '%')
+  $('#kpis').innerHTML = k(ms(s.model.med) + ' ms', 'Median error, model', 'fiber only ' + ms(s.fiber.med) + ' · one guessed route ' + ms(s.single.med) + ' · old route rule ' + ms(s.legacy.med))
+    + k(Math.round(s.model.w10) + '%', 'Within 10 ms, model', 'fiber only ' + Math.round(s.fiber.w10) + '% · one guessed route ' + Math.round(s.single.w10) + '%')
     + k(Math.round(s.model.w25) + '%', 'Within 25 ms, model', 'fiber only ' + Math.round(s.fiber.w25) + '%')
-    + k(ms(s.model.p99) + ' ms', '99th percentile error', 'fiber only ' + ms(s.fiber.p99) + ' · old route rule ' + ms(s.legacy.p99))
-    + k(s.over100.toLocaleString('en-US'), 'Pairs over-predicted by 100+ ms', 'old route rule ' + s.over100_legacy.toLocaleString('en-US'))
+    + k(ms(s.model.p99) + ' ms', '99th percentile error', 'fiber only ' + ms(s.fiber.p99) + ' · one guessed route ' + ms(s.single.p99) + ' · old route rule ' + ms(s.legacy.p99))
+    + k(s.over100.toLocaleString('en-US'), 'Pairs over-predicted by 100+ ms', 'one guessed route ' + s.over100_single.toLocaleString('en-US') + ' · old route rule ' + s.over100_legacy.toLocaleString('en-US') + ' · under-predicted by 100+ ms: ' + s.under100.toLocaleString('en-US'))
     + k(sgn(s.model.bias) + ' ms', 'Typical bias, model', 'fiber only ' + sgn(s.fiber.bias) + ' ms');
   // histogram: two outlined step series on one axis
   const W = 560, H = 210, L = 44, R = 10, T = 10, B = 30, n = s.hist_model.length, mx = Math.max(...s.hist_model, ...s.hist_fiber);
@@ -186,6 +186,7 @@ function why(c, r, prev) {
   const n = ci.n ? `${ci.n.toLocaleString('en-US')} traceroute${ci.n === 1 ? '' : 's'}` : 'no traceroute';
   if (how === 'prior') return `No traceroute the model was allowed to use says how traffic leaves ${city(prev)} for anywhere within 3,000 km of ${dest}, even looking from places up to 1,500 km around ${city(prev)}. It assumed a straight fiber path to the destination.`;
   if (how === 'arrive') return `Already in the destination's city: handed over to the destination's network.`;
+  if (how.startsWith('own')) return `<b>This source's own path to a nearby destination:</b> the same source was traced to ${ci.d ? esc(ci.d) : 'another destination'}${ci.dkm != null ? ` (${km(ci.dkm)} km from ${dest})` : ''}, and on that path ${a} handed traffic to ${b}. The model follows that path until it meets a network location already seen carrying traffic to ${dest}.`;
   if (how === 'tree') return `<b>Observed for this network and this destination:</b> on ${n} toward this same destination, ${a} handed traffic to ${b} next.`;
   if (how.startsWith('net')) return `<b>Network-specific, same destination city:</b> no traceroute through ${a} goes to this exact destination, but on ${n} toward other hosts in ${dest}, ${a} went to ${b} next.`;
   const [, rs, rd] = how.split(':').map(Number);

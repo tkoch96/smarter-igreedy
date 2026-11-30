@@ -28,7 +28,8 @@ node's edges have in common lands on the node. Only END-TO-END RTTs are fitted;
 hop RTTs are router replies and are not used. With no data every term is zero
 and every route is "straight to the destination": the fiber model.
 
-Route for a pair that was not traced, from the source's node:
+Route for a pair that was not traced: see LOC_LADDER and STITCH_K below (location-first walk, plus routes
+stitched from the source's own traced paths; the middle prediction wins).  The older rule, route='legacy':
   1. the node is in the destination's tree: follow its pointer;
   2. else its own pointer toward the destination's network, then country;
   3. else the neighbour it has been seen handing traffic to (for any
@@ -76,7 +77,10 @@ NH_PLACE = (('p', 'dst'), ('p', 'as'), ('p', 'cc'))
 # (anchor hosts, clouds) sent Sydney -> Hong Kong via Johannesburg, 904 ms predicted for a 126 ms pair.
 # The network-specific question ("what does THIS network do here?") is only asked about the destination's own city:
 # widened to a region it over-fits one carrier's habits (measured 2026-11-27: p99 error 167 ms vs 128 ms without it).
-NET_RADII = (0,)
+# The node tier also asks about the destination's CITY and its surroundings (50 and 150 km): one city has several
+# 'places', so the exact-place question missed this network's own routes to the host next door (2026-11-30; a tier
+# widened to a whole region was the version that over-fitted).
+NET_RADII = (0, 50, 150)
 # One city has several 'places' (the location database's centre, an anchor's own coordinates, a VM site): within
 # this distance of the destination the route has arrived.  Without it, a route that reached Almaty went on to ask
 # how Almaty reaches Almaty and toured Frankfurt and Singapore (1,079 ms predicted for a 29 ms pair).
@@ -87,7 +91,19 @@ ARRIVE_KM = 50.0
 # (Singapore -> Kuala Lumpur via Jakarta, Bali and London, 500 ms for a 7 ms pair).  Observed detours are kept.
 PROGRESS_SLACK_MS = 10.0
 PROGRESS_REL = 0.5
-LOC_LADDER = tuple((rs, rd) for rs in (0, 500, 1500) for rd in (0, 500, 1500, 3000))
+LOC_LADDER = tuple((rs, rd) for rs in (0, 50, 150, 500, 1500) for rd in (0, 50, 150, 500, 1500, 3000))
+# SEVERAL PLAUSIBLE ROUTES, MIDDLE PREDICTION (2026-11-30; route='ensemble', the default).  A guessed route matches
+# the real one's cities for about a fifth of pairs, and the learned delays belong to specific nodes, so one wrong
+# guess moves the prediction by tens of ms.  Besides the location walk, up to STITCH_K routes are built by path
+# stitching: take this SOURCE HOST's own traced paths to the destinations nearest the target (within STITCH_KM),
+# follow each until it first touches a node of the target's tree, and continue from there by the walk.  The
+# prediction is the middle one (lower median) of the candidates, and its route is the one reported.
+# Held-out sample of 30,000 pairs: median error 7.8 -> 6.2 ms, within 10 ms 58% -> 65%, over by 100+ ms 194 -> 75,
+# under by 100+ ms 309 -> 256.  Tried and rejected the same day: capping a guessed route's length relative to the
+# direct fibre path (every cap made more 100 ms under-predictions than it removed over-predictions: long routes
+# are real about as often as not), and taking the cheapest stitched route (optimistic).
+STITCH_K = 5
+STITCH_KM = 1500.0
 
 
 class Paths:
@@ -135,8 +151,8 @@ def edges_of(nodes, off):
 
 
 class SinkTreeModel:
-    def __init__(self, sigma=None, noise_ms=NOISE_MS, min_count=None, slack=SLACK, route='location'):
-        self.route = route                          # 'location' (LOC_LADDER) or 'legacy' (network/country rules)
+    def __init__(self, sigma=None, noise_ms=NOISE_MS, min_count=None, slack=SLACK, route='ensemble'):
+        self.route = route                          # 'ensemble' (location walk + stitched routes), 'location' (the walk alone), 'legacy'
         self.sigma = dict(SIGMA, **(sigma or {}))
         self.noise = float(noise_ms)
         self.min_count = dict(MIN_COUNT, **(min_count or {}))
@@ -211,6 +227,9 @@ class SinkTreeModel:
         self._pointers(u, v, P.dst[idx][path])
         self._trees(u, v)
         self._loc_tables(u, v, P.dst[idx][path])
+        order = np.argsort(P.src[idx], kind='stable')          # training paths by source host, for stitching
+        self.host_paths = idx[order]
+        self.host_off = np.searchsorted(P.src[idx][order], np.arange(len(P.src_node) + 1))
         return self
 
     # ------------------------------------------------- location-first routing
@@ -333,6 +352,38 @@ class SinkTreeModel:
                 nxt = dn; tag = 'prior'                # no belief at any scope: straight to the destination
             seq.append(nxt); seen.add(nxt); seen_pl.add(int(place[nxt])); how.append(tag)
         return seq, how
+
+    def stitched(self, s, dh, k=None, radius_km=None):
+        """Routes for source host s -> destination host dh built from s's own traced paths to nearby destinations
+        -> list of (node sequence, tags).  A prefix step is tagged 'own:<path index>'."""
+        P = self.P; nn = self.n_nodes; place = P.node_place
+        k = STITCH_K if k is None else k; radius_km = STITCH_KM if radius_km is None else radius_km
+        cand = self.host_paths[self.host_off[s]:self.host_off[s + 1]]
+        if not len(cand) or k <= 0:
+            return []
+        dn = int(P.dst_node[dh]); pd = int(place[dn])
+        dd = self.pdist[place[P.dst_node[P.dst[cand]]], pd]
+        order = np.argsort(dd, kind='stable')[:8 * k]; order = order[dd[order] <= radius_km]
+        out = []
+        for q in order:
+            i = int(cand[q]); seq = P.nodes[P.off[i]:P.off[i + 1]]
+            key = seq * nn + dn; j = np.searchsorted(self.tree_key, key); j[j >= len(self.tree_key)] = 0
+            hit = np.flatnonzero(((self.tree_key[j] == key) & np.isfinite(self.tree_cost[j])) | (seq == dn))
+            if not len(hit):
+                continue
+            h = int(hit[0])
+            tail, how = self.walk_loc(int(seq[h]), dh)
+            nodes = [int(x) for x in seq[:h]] + tail; tags = ['own:%d' % i] * h + how
+            keep = []; pos = {}                             # cut loops: back to the first visit of a repeated node
+            for n_i, x in enumerate(nodes):
+                if x in pos:
+                    keep = keep[:pos[x] + 1]; pos = {nodes[y]: z for z, y in enumerate(keep)}
+                else:
+                    pos[x] = len(keep); keep.append(n_i)
+            out.append(([nodes[y] for y in keep], [tags[y - 1] for y in keep[1:]]))
+            if len(out) >= k:
+                break
+        return out
 
     def _pointers(self, u, v, dh):
         """Most frequently seen next hop per (node identity, destination context)."""
@@ -467,12 +518,28 @@ class SinkTreeModel:
         the trees. Returns (rtt, parts, (nodes, off), how) -- how[i] is the list
         of step tags of pair i."""
         P = self.P
-        nodes, off, hows = [], [0], []
-        for s, d in zip(src, dst):
+        src = np.asarray(src, dtype=np.int64); dst = np.asarray(dst, dtype=np.int64)
+        nodes, off, hows, owner = [], [0], [], []
+        for t, (s, d) in enumerate(zip(src, dst)):
             seq, how = (self.walk if self.route == 'legacy' else self.walk_loc)(int(P.src_node[s]), int(d))
-            nodes.extend(seq); off.append(len(nodes)); hows.append(how)
-        rtt, parts = self.predict_paths(nodes, off, src, dst)
-        return rtt, parts, (np.asarray(nodes), np.asarray(off)), hows
+            cands = [(seq, how)] + (self.stitched(int(s), int(d)) if self.route == 'ensemble' else [])
+            for seq, how in cands:
+                nodes.extend(seq); off.append(len(nodes)); hows.append(how); owner.append(t)
+        owner = np.asarray(owner, dtype=np.int64); off = np.asarray(off, dtype=np.int64); nodes = np.asarray(nodes, dtype=np.int64)
+        rtt, parts = self.predict_paths(nodes, off, src[owner], dst[owner])
+        n = len(src)
+        self.last_n_routes = np.bincount(owner, minlength=n)
+        if len(owner) == n:
+            return rtt, parts, (nodes, off), hows
+        # the middle candidate of each pair (lower median); candidates of a pair are contiguous
+        order = np.lexsort((np.where(np.isfinite(rtt), rtt, np.inf), owner))
+        start = np.searchsorted(owner, np.arange(n))
+        pick = order[start + (self.last_n_routes - 1) // 2]
+        self.last_range = (np.minimum.reduceat(rtt, start), np.maximum.reduceat(rtt, start))
+        lens = off[pick + 1] - off[pick]
+        o2 = np.zeros(n + 1, dtype=np.int64); np.cumsum(lens, out=o2[1:])
+        pos = np.repeat(off[pick] - o2[:-1], lens) + np.arange(o2[-1])
+        return rtt[pick], {k: v[pick] for k, v in parts.items()}, (nodes[pos], o2), [hows[i] for i in pick]
 
 
 # ------------------------------------------------------------------ loading
