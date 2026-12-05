@@ -253,9 +253,9 @@ def main():
         c, cc, a = anchors[probe]; pl = int(P.node_place[node])
         return dict(name='%s, %s' % (c, cc), asn=as_label(str(a)), lat=float(pts[pl][0]), lon=float(pts[pl][1]), probe=int(probe))
     vmloc = {}
-    vfn = os.path.join(IGM, 'vm_campaign', 'run5', 'vm_locations.json')
-    if os.path.exists(vfn):
-        vmloc = json.load(open(vfn))
+    vfn = sorted(glob.glob(os.path.join(IGM, 'vm_campaign', 'run*', 'vm_locations.json')))      # the latest run's file covers all runs
+    if vfn:
+        vmloc = json.load(open(vfn[-1]))
 
     def row(h):
         if h is None:

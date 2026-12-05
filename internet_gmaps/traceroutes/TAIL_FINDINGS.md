@@ -55,3 +55,32 @@ pairs, Kabul 111, Phoenix 106, Montevideo 97; destinations Cyberjaya, Reston, Co
 - The remaining ~27% is hop location or hidden path: the traced cities cannot produce the measured delay.
   This is the piece only better hop locations (run5 VM pings already place 66% of hops within 10 ms of a VM)
   or tunnel detection can fix.
+
+## Update, later on 2026-12-05: five traceroutes per pair, new ladder order, run6 pings
+
+Three changes, in order: (1) the location ladder asks the finest question first and keeps its two radii within
+10x (sink_tree.LOC_LADDER); (2) the data is now the fastest of 5 traceroutes per pair spread over 24 h
+(`fetch_anchor_mesh.py --samples 5`, `map_hops.py`; the single-sample files are in `data/single_sample/`);
+(3) the 5,905 router addresses new to those traceroutes were pinged from 63 AWS locations (vm_campaign run6,
+7 minutes, 5,188 answered).
+
+| held out | pairs scored | median | within 10 ms | 99th pct | over by 100+ | under by 100+ |
+|---|---|---|---|---|---|---|
+| one sample, old ladder (above) | 727,319 | 6.2 ms | 66% | 104 ms | 2,143 | 5,957 |
+| one sample, new ladder | 727,319 | 6.1 ms | 66% | 104 ms | 1,943 | 6,006 |
+| fastest of 5, new ladder | 712,462 | 5.5 ms | 69% | 92 ms | 1,508 | 4,009 |
+| + run6 pings | 712,333 | 5.5 ms | 69% | 91 ms | 1,488 | 3,986 |
+| same data, route known | 712,333 | 4.5 ms | 75% | 68 ms | 267 | 1,781 |
+
+Why one sample was not a measurement: a traceroute's three packets leave within a second or two. Anchor 7136
+(Grenoble) had a two-minute event at 00:18-00:19 UTC on 2026-11-24 (an upstream router answering after 13-15 s,
+everything behind it +500 ms) that put 400-900 ms on a quarter of its pairs; the same pairs measure 20-30 ms
+all day. Ten such bursts covered 7% of the old tail; "the other direction is 100+ ms faster" fell from 808 pairs
+to 18 with five samples.
+
+Fewer pairs are scored because lower RTTs make more traced city sequences physically impossible (a wrong hop
+location), and those pairs are excluded.
+
+The tail of 3,986: with the real route known 58% fixed, 16% partly, 27% not. In the fixed group a good candidate
+existed for 45%. Not fixed (1,073): jump between hops in different cities 37%, spread out 28%, same city 17%,
+into the destination 16%, other direction faster 2%.

@@ -343,3 +343,11 @@ Timing of run5 (30 min wall, ~8 min useful): boot + tool install ~2.5 min; ping 
 conntrack allowance / 40); all results down by 467 s; then ~20 min idle on Bahrain's unreachable API endpoint
 (launch retries, then the terminate sweep). remeasure.py now skips unreachable regions up front, bounds every
 AWS call, and terminates all regions in parallel.
+
+## run6, 2026-12-05: router addresses new to the five-sample traceroutes
+
+`remeasure.py --targets run6/targets.txt --out run6 --trace-vms 0 --no-trace-silent`: 5,905 hop addresses that
+appeared when the anchor-mesh traceroutes were refetched (5 per pair) and had never been targeted. 63 of 65
+locations, 7 minutes wall, 5,188 answered, zero conntrack drops, all VMs terminated. `locate_routers.py run4 run5
+run6` -> run6/vm_locations.json; `traceroutes/relocate_hops.py --vm-pings` now takes run4, run5 and run6: hops
+placed in a VM city 37% -> 43% of addresses.

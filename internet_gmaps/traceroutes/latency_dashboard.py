@@ -238,9 +238,9 @@ def main():
             if len(raw) == len(need):
                 break
     vmloc = {}
-    vfn = os.path.join(IGM, 'vm_campaign', 'run5', 'vm_locations.json')
-    if os.path.exists(vfn):
-        vmloc = json.load(open(vfn))
+    vfn = sorted(glob.glob(os.path.join(IGM, 'vm_campaign', 'run*', 'vm_locations.json')))      # the latest run's file covers all runs
+    if vfn:
+        vmloc = json.load(open(vfn[-1]))
     def row(h):
         if h is None:
             return None

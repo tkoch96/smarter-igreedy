@@ -110,14 +110,31 @@ def main():
     st = collections.Counter()
     as_cache = {}
     out = gzip.open(d + '/paths.jsonl.gz.tmp', 'wt')
-    for fn in sorted(glob.glob(d + '/latest/*.json.gz')):
-        dst = int(os.path.basename(fn).split('_')[0])
-        try:
-            recs = json.load(gzip.open(fn))
-        except Exception:
-            st['bad_file'] += 1; continue
+    # Several traceroutes per pair (fetch_anchor_mesh.py --samples) when DATA_DIR/samples/ exists: per pair the one
+    # with the LOWEST end-to-end RTT is kept, with its own hops (2026-12-05).  Otherwise the single 'latest' one.
+    sdirs = sorted(glob.glob(d + '/samples/[0-9]*'))
+    names = sorted({os.path.basename(f) for sd in sdirs for f in glob.glob(sd + '/*.json.gz')}) if sdirs else \
+        sorted(os.path.basename(f) for f in glob.glob(d + '/latest/*.json.gz'))
+    for name in names:
+        dst = int(name.split('_')[0])
+        recs = []
+        for fn in ([os.path.join(sd, name) for sd in sdirs] if sdirs else [d + '/latest/' + name]):
+            try:
+                recs += json.load(gzip.open(fn))
+            except Exception:
+                st['bad_file'] += 1
         if not recs or recs[0].get('af') != 4:
             continue
+        if sdirs:
+            best = {}
+            for r in recs:
+                last = r['result'][-1].get('result', []) if r.get('result') else []
+                e = min([x['rtt'] for x in last if 'rtt' in x and x.get('from') == r.get('dst_addr')], default=None)
+                st['samples'] += 1; st['samples_reached'] += e is not None
+                b = best.get(r.get('prb_id'))
+                if b is None or (e is not None and (b[0] is None or e < b[0])):
+                    best[r.get('prb_id')] = (e, r)
+            recs = [r for _, r in best.values()]
         st['targets'] += 1
         da = anchors.get(dst)
         for r in recs:
