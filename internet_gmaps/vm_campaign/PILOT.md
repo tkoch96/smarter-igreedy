@@ -351,3 +351,24 @@ appeared when the anchor-mesh traceroutes were refetched (5 per pair) and had ne
 locations, 7 minutes wall, 5,188 answered, zero conntrack drops, all VMs terminated. `locate_routers.py run4 run5
 run6` -> run6/vm_locations.json; `traceroutes/relocate_hops.py --vm-pings` now takes run4, run5 and run6: hops
 placed in a VM city 37% -> 43% of addresses.
+
+## run7, 2026-12-05: traceroutes from every VM to every RIPE anchor
+
+Tom: the anchors are too small a set of sources for network-specific routing rules; trace from every VM to every
+destination of the anchor measurements. `remeasure.py --targets run7/targets.txt --out run7 --pings 5 --trace-vms 99
+--no-trace-silent` (targets = the 1,113 active anchors with an IPv4 address): 63 locations, 8.5 minutes, 1,036 anchors
+answered some VM, 65,050 traceroutes, 61,274 reached, zero conntrack drops, all VMs terminated.
+
+Into the latency model: `traceroutes/map_hops.py DATA --vm-traces ../vm_campaign/run7` appends them to paths.jsonl.gz
+with each VM as a source host of negative id (DATA/vm_sources.json); `eval_sink_tree.setup()` trains on them and never
+scores them (`SINK_NO_VM=1` leaves them out). 75,568 hop addresses in total now; 3,078 public ones from run7 have never
+been pinged from the fleet (run8/targets.txt is ready, NOT run).
+
+Amazon carries traffic a long way before handing it off: the first non-Amazon hop is at a median 39 ms from the VM
+(within 5 ms for 22% of paths), and more than half the end-to-end RTT is inside Amazon for 49% of paths. AWS has no
+routing-preference switch like Google's Standard Tier / Azure's Internet routing that we know of.
+
+Effect on held-out anchor-pair prediction with the model unchanged (712,324 pairs): without the VM paths median
+5.47 ms, 69.5% within 10 ms, over / under by 100+ ms 1,495 / 4,003; with them 5.52 ms, 69.3%, 1,487 / 4,083. No gain
+yet: the route rules do not use them beyond the existing ladder. The network-specific rule
+((network, city) -> (network, city) votes, falling back to (city, city)) is the next step.
