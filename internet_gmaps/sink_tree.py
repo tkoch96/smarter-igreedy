@@ -91,7 +91,17 @@ ARRIVE_KM = 50.0
 # (Singapore -> Kuala Lumpur via Jakarta, Bali and London, 500 ms for a 7 ms pair).  Observed detours are kept.
 PROGRESS_SLACK_MS = 10.0
 PROGRESS_REL = 0.5
-LOC_LADDER = tuple((rs, rd) for rs in (0, 50, 150, 500, 1500) for rd in (0, 50, 150, 500, 1500, 3000))
+# Order (2026-12-05): finest question first, by the LARGER of the two radii; at equal size the destination is widened
+# before the source.  Until then the destination was widened all the way to 3,000 km before the source was widened
+# at all, and one city is several places: at an Arelion location 10 km outside Frankfurt, 241 traceroutes leaving the
+# city for Ulaanbaatar itself were never asked about, because 21 leaving that exact spot for somewhere within 3,000 km
+# of it had already answered "Singapore" (555 ms predicted for a 108 ms pair).
+# Rule of thumb (Tom, same day): the two radii never differ by more than an order of magnitude (an exact place counts
+# as its city, ARRIVE_KM), so "this exact spot -> anywhere within 3,000 km" is not a question at all.
+LOC_RATIO = 10.0
+LOC_LADDER = tuple(sorted(((rs, rd) for rs in (0, 50, 150, 500, 1500) for rd in (0, 50, 150, 500, 1500, 3000)
+                           if max(rs, rd, ARRIVE_KM) <= LOC_RATIO * max(min(rs, rd), ARRIVE_KM)),
+                          key=lambda r: (max(r), r[0])))
 # SEVERAL PLAUSIBLE ROUTES, MIDDLE PREDICTION (2026-11-30; route='ensemble', the default).  A guessed route matches
 # the real one's cities for about a fifth of pairs, and the learned delays belong to specific nodes, so one wrong
 # guess moves the prediction by tens of ms.  Besides the location walk, up to STITCH_K routes are built by path
