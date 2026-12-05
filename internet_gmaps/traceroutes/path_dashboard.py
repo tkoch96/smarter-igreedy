@@ -35,13 +35,13 @@ IGM = os.path.dirname(HERE)
 sys.path.insert(0, IGM); sys.path.insert(0, os.path.dirname(IGM)); sys.path.insert(0, HERE)
 from sink_tree import SinkTreeModel, SLACK, ARRIVE_KM, edges_of          # noqa: E402
 from eval_sink_tree import setup                                         # noqa: E402
-from latency_dashboard import K_FOLDS, AS_NAMES, gc_km                   # noqa: E402
+from latency_dashboard import K_FOLDS, AS_NAMES, gc_km, reverse_rtt, MAX_RTT_MS                   # noqa: E402
 
 NEAR_MS = 10.0
 EVID_KM = 1500.0
 JUMP_MS = 100.0
 N_SAMPLE_CAUSE = 3000                              # random pairs the cause shares are estimated on
-N_SHORT, N_LONG, N_WRONG, N_SAMPLE = 150, 80, 80, 90
+N_LOW, N_HIGH, N_SAMPLE = 240, 120, 90
 CAP_PER_ANCHOR = 4
 RADII = (0, 150, 500, 1500, 3000, 1e9)
 
@@ -109,10 +109,12 @@ def main():
             cs[s] += 1; cd[d] += 1; cat[int(i)] = label; cases.append(int(i)); got += 1
             if got >= k:
                 break
-    take(okx[np.argsort(dlen[okx])], N_SHORT, 'short')
-    take(okx[np.argsort(-dlen[okx])], N_LONG, 'long')
-    w = okx[(np.abs(dlen[okx]) <= NEAR_MS) & ~exact[okx]]
-    take(w[np.argsort(cover[w] - extra[w])], N_WRONG, 'wrong')
+    # ranked by LATENCY error (Tom, 2026-12-05).  As in the latency inspector: under-predictions are ranked against the
+    # lower of the pair's two directions (one congested reading does not make the list), pairs above MAX_RTT_MS are left out.
+    rank = np.where(err < 0, pred - np.fmin(P.rtt, reverse_rtt(P)), err)
+    lst = okx[P.rtt[okx] <= MAX_RTT_MS]
+    take(lst[np.argsort(rank[lst])], N_LOW, 'low')
+    take(lst[np.argsort(-rank[lst])], N_HIGH, 'high')
     take(rng.permutation(okx), N_SAMPLE, 'sample')
     sample = rng.permutation(okx)[:N_SAMPLE_CAUSE]
     work = np.array(sorted(set(cases) | set(sample.tolist())))
@@ -288,7 +290,7 @@ def main():
         ix = np.unique(np.linspace(0, len(path) - 1, min(m, len(path))).astype(int)) if len(path) else []
         return [[round(path[k][0], 2), round(path[k][1], 2)] for k in ix]
 
-    used = set()
+    used = set(); REV = reverse_rtt(P)
     out_cases = []
     for i in cases:
         s, d = int(P.src[i]), int(P.dst[i]); I = info[i]
@@ -318,7 +320,7 @@ def main():
             fpath = []
         jm = jump[i]
         out_cases.append(dict(i=i, cat=cat[i], cause=cz[i], s=S, d=Dn, km=round(float(gc_km((S['lat'], S['lon']), (Dn['lat'], Dn['lon'])))),
-                              rtt=round(float(P.rtt[i]), 1), pred=round(float(pred[i]), 1), fib=round(float(SLACK * direct[i]), 1),
+                              rtt=round(float(P.rtt[i]), 1), rev=(round(float(REV[i]), 1) if np.isfinite(REV[i]) else None), pred=round(float(pred[i]), 1), fib=round(float(SLACK * direct[i]), 1),
                               tlen=round(float(tlen[i]), 1), glen=round(float(glen[i]), 1), cover=round(float(cover[i]), 2), extra=round(float(extra[i]), 2),
                               loc=round(float(frac_loc[i]), 2), jump=[round(jm[0]), jm[1], jm[2]],
                               real=real, cands=cl, steps=I['steps'], div=div, fpath=thin(fpath), own=[row(h) for h in raw[i]['hops']]))

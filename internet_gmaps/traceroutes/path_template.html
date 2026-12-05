@@ -125,7 +125,7 @@ td.hl-real { color: var(--ok); font-weight: 600 } td.hl-guess { color: var(--est
     </div>
     <div class="causes" id="cats" style="margin:0 0 8px"></div>
     <div class="scroll"><table id="ptable"><thead></thead><tbody></tbody></table></div>
-    <p class="note">The list holds the worst missed detours, the worst invented detours, routes of the right length through the wrong cities, and a random sample for scale (at most four per anchor in each group). It is not every pair. Cause shares above come from a separate random sample of all pairs.</p>
+    <p class="note">Sorted by latency error: predicted minus measured RTT. The list holds the worst latency predictions in each direction (at most four per anchor) and a random sample for scale. It is not every pair. Under-predictions are picked against the lower of the pair's two directions, so one congested reading does not make the list; pairs measured above 450 ms are left out. Cause shares above come from a separate random sample of all pairs.</p>
   </div>
   <div class="panel" id="detail"><div class="empty">Select a pair.</div></div>
 </div>
@@ -138,14 +138,14 @@ const ms = x => x == null || !isFinite(x) ? '–' : (Math.abs(x) < 10 ? x.toFixe
 const sgn = x => (x > 0 ? '+' : x < 0 ? '−' : '') + ms(Math.abs(x));
 const km = x => Math.round(x).toLocaleString('en-US'), num = x => x.toLocaleString('en-US');
 const CN = c => c == null ? '–' : (D.cities[c] || '?'), cn = c => esc(CN(c).split(',')[0]);
-const CAT = { all: 'All', short: 'Missed detour', long: 'Invented detour', wrong: 'Right length, wrong cities', sample: 'Random sample' };
+const CAT = { all: 'All', low: 'Latency too low', high: 'Latency too high', sample: 'Random sample' };
 const CAUSE = { ok: 'Same cities', near: 'Near miss', choice: 'Wrong choice', unused: 'Evidence unused', coverage: 'No evidence', truth: 'Real path doubtful' };
 const CORDER = ['ok', 'near', 'choice', 'unused', 'coverage', 'truth'];
 const FAM = { tree: 'Seen for this network and this destination', own: "This source's own path to a nearby destination", net: 'This network, toward the destination city', loc: 'Location rule (any network)', none: 'Route ended early', prior: 'No knowledge: straight to the destination', arrive: "In the destination's city" };
 const howShort = h => !h ? 'source' : h.startsWith('own') ? "this source's own traced path to a nearby destination" : h === 'tree' ? 'seen: this network, this destination' : h === 'prior' ? 'no knowledge: straight to the destination' : h === 'arrive' ? "in the destination's city" : h.startsWith('net') ? 'this network, toward this destination city' : (() => { const [, rs, rd] = h.split(':').map(Number); return (rs ? `places within ${num(rs)} km of here` : 'this city') + ' → ' + (rd ? `within ${num(rd)} km of the destination` : 'the destination city') })();
-const S = { cat: 'all', cause: null, q: '', sort: 'adl', dir: -1, c: null };
+const S = { cat: 'all', cause: null, q: '', sort: 'aerr', dir: -1, c: null };
 const collapse = st => { const o = []; for (const x of st) { if (o.length && o[o.length - 1].c === x.c) { const l = o[o.length - 1]; if (x.asn && !l.as.includes(x.asn)) l.as.push(x.asn); if (x.rtt != null) l.rtt = l.rtt ?? x.rtt } else o.push({ c: x.c, lat: x.lat, lon: x.lon, as: x.asn ? [x.asn] : [], rtt: x.rtt, how: x.how }) } return o };
-D.cases.forEach((c, k) => { c.k = k; c.dl = c.glen - c.tlen; c.adl = Math.abs(c.dl); c.err = c.pred - c.rtt; c.from = c.s.name; c.to = c.d.name; c.cov = 100 * c.cover; c.ext = 100 * c.extra; c.R = collapse(c.real); c.ch = c.cands.find(x => x.chosen); c.G = collapse(c.ch.stops); c.co = CORDER.indexOf(c.cause) });
+D.cases.forEach((c, k) => { c.k = k; c.dl = c.glen - c.tlen; c.adl = Math.abs(c.dl); c.err = c.pred - c.rtt; c.aerr = Math.abs(c.err); c.from = c.s.name; c.to = c.d.name; c.cov = 100 * c.cover; c.ext = 100 * c.extra; c.R = collapse(c.real); c.ch = c.cands.find(x => x.chosen); c.G = collapse(c.ch.stops); c.co = CORDER.indexOf(c.cause) });
 
 function tip(e, text) { const t = $('#tip'); t.textContent = text; t.hidden = false; const w = t.offsetWidth, h = t.offsetHeight; t.style.left = Math.max(4, Math.min(innerWidth - w - 4, e.clientX + 12)) + 'px'; t.style.top = Math.max(4, Math.min(innerHeight - h - 4, e.clientY + 14)) + 'px' }
 
@@ -174,7 +174,7 @@ function summary() {
   for (const r of $('#chart').querySelectorAll('.hb')) { const i = +r.dataset.i; r.onmousemove = e => tip(e, `${s.edges[i]} to ${s.edges[i + 1]} ms\n${num(s.hist[i])} pairs`); r.onmouseleave = () => $('#tip').hidden = true }
 }
 
-const COLS = [['from', 'From', 0], ['to', 'To', 0], ['km', 'km', 1], ['dl', 'Length error ms', 1], ['adl', '|Length error|', 1], ['cov', 'Real cities visited', 1], ['ext', 'Extra cities', 1], ['err', 'RTT error ms', 1], ['co', 'Cause', 0]];
+const COLS = [['from', 'From', 0], ['to', 'To', 0], ['aerr', '|Latency error| ms', 1], ['err', 'Latency error', 1], ['rtt', 'Measured', 1], ['pred', 'Predicted', 1], ['dl', 'Route length error ms', 1], ['cov', 'Real cities visited', 1], ['co', 'Cause', 0], ['km', 'km', 1]];
 function table() {
   const cats = $('#cats'); cats.innerHTML = '';
   for (const c in CAT) { const n = c === 'all' ? D.cases.length : D.cases.filter(x => x.cat === c).length; const b = el('button', { class: 'chip', 'aria-pressed': S.cat === c }, `${CAT[c]} <span class="mono">${n}</span>`); b.onclick = () => { S.cat = c; table() }; cats.append(b) }
@@ -183,7 +183,7 @@ function table() {
   $('#count').textContent = `${rs.length} of ${D.cases.length}` + (S.cause ? ` · ${CAUSE[S.cause]}` : '');
   $('#ptable thead').innerHTML = '<tr>' + COLS.map(([k, l, n]) => `<th class="sort${n ? ' num' : ''}" data-k="${k}">${l}${S.sort === k ? (S.dir < 0 ? ' ↓' : ' ↑') : ''}</th>`).join('') + '</tr>';
   for (const th of $('#ptable thead').querySelectorAll('th')) th.onclick = () => { const k = th.dataset.k; if (S.sort === k) S.dir = -S.dir; else { S.sort = k; S.dir = k === 'from' || k === 'to' || k === 'co' ? 1 : -1 } table() };
-  $('#ptable tbody').innerHTML = rs.map(c => `<tr class="row${c.k === S.c ? ' sel' : ''}" data-k="${c.k}" tabindex="0"><td>${esc(c.from)}</td><td>${esc(c.to)}</td><td class="num">${km(c.km)}</td><td class="num ${c.adl > 25 ? 'bad' : c.adl <= 10 ? 'good' : ''}">${sgn(c.dl)}</td><td class="num">${ms(c.adl)}</td><td class="num">${Math.round(c.cov)}%</td><td class="num">${Math.round(c.ext)}%</td><td class="num">${sgn(c.err)}</td><td><span class="tag"><span class="dot c-${c.cause}"></span>${CAUSE[c.cause]}</span></td></tr>`).join('') || `<tr><td colspan="9" class="empty">No pairs match.</td></tr>`;
+  $('#ptable tbody').innerHTML = rs.map(c => `<tr class="row${c.k === S.c ? ' sel' : ''}" data-k="${c.k}" tabindex="0"><td>${esc(c.from)}</td><td>${esc(c.to)}</td><td class="num ${c.aerr > 25 ? 'bad' : c.aerr <= 10 ? 'good' : ''}">${ms(c.aerr)}</td><td class="num">${sgn(c.err)}</td><td class="num">${ms(c.rtt)}</td><td class="num">${ms(c.pred)}</td><td class="num">${sgn(c.dl)}</td><td class="num">${Math.round(c.cov)}%</td><td><span class="tag"><span class="dot c-${c.cause}"></span>${CAUSE[c.cause]}</span></td><td class="num">${km(c.km)}</td></tr>`).join('') || `<tr><td colspan="10" class="empty">No pairs match.</td></tr>`;
   for (const tr of $('#ptable tbody').querySelectorAll('tr.row')) { const go = () => { const k = +tr.dataset.k; if (k === S.c) return; S.c = k; for (const x of $('#ptable tbody').querySelectorAll('tr.sel')) x.classList.remove('sel'); tr.classList.add('sel'); detail() };
     let down = null; tr.onmousedown = e => { down = [e.clientX, e.clientY] }; tr.onclick = e => { if ((down && Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 4) || String(getSelection())) return; go() }; tr.onkeydown = e => { if (e.key === 'Enter') go() } }
 }
@@ -198,7 +198,7 @@ const chips = (seq, other, cls, key) => seq.map(x => `<span class="city ${other.
 
 function verdict(c) {
   const d = c.div; let s = '';
-  if (c.cause === 'ok') return `The predicted route passes through the same cities as the real one. Predicted RTT ${ms(c.pred)} ms, measured ${ms(c.rtt)} ms.`;
+  const lat = `Measured <b>${ms(c.rtt)} ms</b>, predicted <b>${ms(c.pred)} ms</b> (${sgn(c.err)} ms). `; if (c.cause === 'ok') return lat + 'The predicted route passes through the same cities as the real one, so the error is in the delays, not the route.'; s += lat;
   s += `The real path runs ${ms(c.tlen)} ms of fiber delay through ${c.R.length} cities; the predicted one ${ms(c.glen)} ms through ${c.G.length} (<b>${sgn(c.dl)} ms</b>). It visits ${Math.round(c.cov)}% of the real cities. `;
   if (d) s += `They part at <b>${cn(d.at)}</b>: real traffic went on to <b>${cn(d.real)}</b>, the model to <b>${cn(d.guess)}</b> (${howShort(d.how)}). `;
   const alt = c.cands.filter(x => !x.chosen && (x.exact || Math.abs(x.dlen) <= D.summary.near_ms)).length;
@@ -216,7 +216,7 @@ function detail() {
   const evRow = e => `<tr><td>${e[0] == null ? 'any destination' : e[0] === 0 ? 'the destination city' : 'within ' + num(e[0]) + ' km of the destination'}</td><td class="num">${num(e[1])}</td><td class="num hl-real">${num(e[3])}</td><td class="num hl-guess">${num(e[4])}</td><td class="wrap">${e[2].map(([x, v]) => `<span class="${x === d.real ? 'good' : x === d.guess ? 'bad' : ''}">${cn(x)} ${num(v)}</span>`).join(' · ') || '–'}</td></tr>`;
   const ex = (o, lab) => o ? `<details><summary><b>${lab}:</b> ${esc(o.s)} → ${esc(o.d)} · destination ${km(o.dkm)} km from this one · measured ${ms(o.rtt)} ms</summary><div style="margin-top:8px">${hopTable(o.hops, o.rtt)}</div></details>` : '';
   box.innerHTML = `<h2>Pair</h2>
-    <div class="kv"><span>From <b>${esc(c.s.name)}</b> · ${esc(c.s.asn)} · anchor ${c.s.probe}</span><span>To <b>${esc(c.d.name)}</b> · ${esc(c.d.asn)} · anchor ${c.d.probe}</span><span>Distance <b>${km(c.km)} km</b></span><span>Measured <b>${ms(c.rtt)} ms</b></span><span>Predicted <b>${ms(c.pred)} ms</b></span><span>Fiber only <b>${ms(c.fib)} ms</b></span><span>Cause <b>${CAUSE[c.cause]}</b></span></div>
+    <div class="kv"><span>From <b>${esc(c.s.name)}</b> · ${esc(c.s.asn)} · anchor ${c.s.probe}</span><span>To <b>${esc(c.d.name)}</b> · ${esc(c.d.asn)} · anchor ${c.d.probe}</span><span>Distance <b>${km(c.km)} km</b></span><span>Measured <b>${ms(c.rtt)} ms</b></span><span>Other direction <b>${c.rev == null ? '–' : ms(c.rev) + ' ms'}</b></span><span>Predicted <b>${ms(c.pred)} ms</b></span><span>Latency error <b class="${c.aerr > 25 ? 'bad' : ''}">${sgn(c.err)} ms</b></span><span>Fiber only <b>${ms(c.fib)} ms</b></span><span>Cause <b>${CAUSE[c.cause]}</b></span></div>
     <div class="verdict ${c.cause}">${verdict(c)}</div>
     <div class="sect"><h2>Real path and predicted path, city by city</h2>
       <div class="chainrow"><span class="lab">Real</span>${chips(c.R, Gset, 'miss', 'rtt')}</div>
@@ -287,5 +287,5 @@ matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => mapR
 
 $('#q').oninput = e => { S.q = e.target.value.toLowerCase(); table() };
 summary(); table();
-{ const first = D.cases.slice().sort((a, b) => b.adl - a.adl)[0]; if (first) { S.c = first.k; table(); detail() } }
+{ const first = D.cases.slice().sort((a, b) => b.aerr - a.aerr)[0]; if (first) { S.c = first.k; table(); detail() } }
 </script>
