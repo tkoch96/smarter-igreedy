@@ -113,6 +113,13 @@ LOC_LADDER = tuple(sorted(((rs, rd) for rs in (0, 50, 150, 500, 1500) for rd in 
 # direct fibre path (every cap made more 100 ms under-predictions than it removed over-predictions: long routes
 # are real about as often as not), and taking the cheapest stitched route (optimistic).
 STITCH_K = 5
+# One vote per distinct route: TRIED AND REJECTED 2026-12-05 (switch kept, off).  Stitched candidates are often the
+# same route several times over: Paris -> Dubai had the right route twice (104 and 112 ms, measured 102) and four
+# copies of one wrong route via Singapore (524 ms), built from the source's paths to four other Dubai hosts behind a
+# different carrier; the copies won the vote.  Counting each route once fixes that pair but is worse overall, held out
+# on 712,333 pairs: median 5.5 -> 5.7 ms, within 10 ms 69.5 -> 68.6%, over by 100+ ms 1,488 -> 1,268, under by 100+ ms
+# 3,986 -> 4,686.  Repetition is evidence: a route the source uses toward several nearby hosts is usually the right one.
+DEDUP_ROUTES = False
 STITCH_KM = 1500.0
 
 
@@ -533,6 +540,13 @@ class SinkTreeModel:
         for t, (s, d) in enumerate(zip(src, dst)):
             seq, how = (self.walk if self.route == 'legacy' else self.walk_loc)(int(P.src_node[s]), int(d))
             cands = [(seq, how)] + (self.stitched(int(s), int(d)) if self.route == 'ensemble' else [])
+            if DEDUP_ROUTES:                        # one vote per distinct route (see DEDUP_ROUTES)
+                uniq, got = [], set()
+                for seq, how in cands:
+                    key = tuple(seq)
+                    if key not in got:
+                        got.add(key); uniq.append((seq, how))
+                cands = uniq
             for seq, how in cands:
                 nodes.extend(seq); off.append(len(nodes)); hows.append(how); owner.append(t)
         owner = np.asarray(owner, dtype=np.int64); off = np.asarray(off, dtype=np.int64); nodes = np.asarray(nodes, dtype=np.int64)
