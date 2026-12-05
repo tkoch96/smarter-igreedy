@@ -10,7 +10,13 @@ marked keep=True: for hops i before j, great-circle(i, j) must be coverable in
 rtt_j - rtt_i (+ slack), with the source at 0 and the destination at the end-to-end RTT.
 This assumes hop RTTs reflect the forward path (symmetric routing).
 
-usage: python map_hops.py DATA_DIR      -> DATA_DIR/paths.jsonl.gz
+--vm-traces RUN_DIR[,RUN_DIR...] (2026-12-05): ALSO turn the cloud-VM traceroutes of those vm_campaign runs
+(remeasure.py --trace-vms 99: every VM to every anchor) into paths, appended after the anchor-mesh ones.  A VM is a
+source host with a negative id (DATA_DIR/vm_sources.json lists them as anchor-like records: location, AS16509).  They
+are TRAINING paths only: eval_sink_tree.setup() never scores them.  The end-to-end RTT is the lowest of the
+traceroute's own and that VM's pings to the anchor in the same runs.
+
+usage: python map_hops.py DATA_DIR [--vm-traces RUN_DIR,...]     -> DATA_DIR/paths.jsonl.gz
 """
 import sys, os, json, gzip, bz2, glob, ipaddress, collections
 import numpy as np
@@ -101,8 +107,62 @@ def consistent_chain(src, dst, rtt, hops):
     return len(keep)
 
 
+def all_anchors(d):
+    """RIPE anchors plus, when present, the cloud VMs used as traceroute sources (vm_sources.json, negative probe ids)."""
+    out = json.load(open(d + '/anchors.json'))
+    if os.path.exists(d + '/vm_sources.json'):
+        out = out + json.load(open(d + '/vm_sources.json'))
+    return out
+
+
+def vm_records(d, runs, anchors):
+    """Yield (src id, dst probe, source (lat, lon), [(ip, rtt) or None per ttl], end-to-end rtt) for the VM traceroutes."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    sys.path.insert(0, os.path.join(here, '..', '..'))
+    from vm_prior import vm_location, SITES_JSON
+    sites = json.load(open(SITES_JSON))
+    names = sorted({os.path.basename(f)[6:-8] for r in runs for f in glob.glob(r + '/trace_*.json.gz')})
+    order = sorted(set(sites) | set(names))                  # ids stay the same when a location is added at the end of the alphabet or not
+    vid = {n: -(order.index(n) + 1) for n in names}
+    recs = []
+    for n in names:
+        la, lo = vm_location(n, sites)
+        recs.append({'probe': vid[n], 'id': vid[n], 'city': 'vm:' + n, 'country': 'VM', 'as_v4': 16509, 'ip_v4': None, 'is_disabled': False,
+                     'geometry': {'type': 'Point', 'coordinates': [lo, la]}})
+    json.dump(recs, open(d + '/vm_sources.json', 'w'))
+    by_ip = {a['ip_v4']: a['probe'] for a in anchors.values() if a.get('ip_v4')}
+    for r in runs:
+        pm = json.load(open(r + '/ping_min.json')) if os.path.exists(r + '/ping_min.json') else {}
+        for n in names:
+            fn = '%s/trace_%s.json.gz' % (r, n)
+            if not os.path.exists(fn):
+                continue
+            la, lo = vm_location(n, sites); pings = pm.get(n, {})
+            for line in gzip.open(fn, 'rt'):
+                if '"type":"trace"' not in line:
+                    continue
+                j = json.loads(line); dst = by_ip.get(j['dst'])
+                if dst is None:
+                    continue
+                best, end = {}, pings.get(j['dst'])
+                for h in j.get('hops', []):
+                    if 'rtt' not in h:
+                        continue
+                    if h['addr'] == j['dst']:
+                        end = h['rtt'] if end is None else min(end, h['rtt'])
+                    elif h.get('icmp_type') == 11:
+                        t = h['probe_ttl']
+                        if t not in best or h['rtt'] < best[t][1]:
+                            best[t] = (h['addr'], h['rtt'])
+                hops = [best.get(t) for t in range(1, max(best) + 1)] if best else []
+                yield vid[n], dst, (la, lo), hops, end
+
+
 def main():
     d = sys.argv[1]
+    vm_runs = sys.argv[sys.argv.index('--vm-traces') + 1].split(',') if '--vm-traces' in sys.argv else []
+    if not vm_runs and os.path.exists(d + '/vm_sources.json'):
+        os.replace(d + '/vm_sources.json', d + '/vm_sources.unused.json')
     anchors = {a['probe']: a for a in json.load(open(d + '/anchors.json')) if a.get('geometry')}
     ris = load_ris(d + '/riswhoisdump.IPv4.gz')
     ipmap = load_ipmap(sorted(glob.glob(d + '/geolocations_*.csv.bz2'))[-1])
@@ -110,6 +170,25 @@ def main():
     st = collections.Counter()
     as_cache = {}
     out = gzip.open(d + '/paths.jsonl.gz.tmp', 'wt')
+
+    def map_hop(ip, hr, slat, slon):
+        try:
+            priv = not ipaddress.ip_address(ip).is_global or ip.startswith('100.')
+        except ValueError:
+            priv = True
+        asn = None
+        if not priv:
+            if ip not in as_cache:
+                as_cache[ip] = lookup_as(ris, ip2int(ip))
+            asn = as_cache[ip]
+        loc = None if priv else ipmap.get(ip)
+        st['hops'] += 1; st['hops_public'] += not priv
+        st['hops_as'] += asn is not None; st['hops_ipmap'] += loc is not None
+        if loc is not None and hr < hav(slat, slon, loc[2], loc[3]) / 100.0 - SOL_SLACK_MS:
+            loc = None; st['hops_loc_impossible'] += 1
+        st['hops_loc'] += loc is not None
+        return {'ip': ip, 'rtt': round(hr, 2), 'as': asn, 'city': loc and loc[0], 'cc': loc and loc[1],
+                'lat': loc and loc[2], 'lon': loc and loc[3]}
     # Several traceroutes per pair (fetch_anchor_mesh.py --samples) when DATA_DIR/samples/ exists: per pair the one
     # with the LOWEST end-to-end RTT is kept, with its own hops (2026-12-05).  Otherwise the single 'latest' one.
     sdirs = sorted(glob.glob(d + '/samples/[0-9]*'))
@@ -153,24 +232,7 @@ def main():
                 ip = max(c, key=lambda k: len(c[k])); hr = min(c[ip])
                 if ip == r.get('dst_addr'):
                     rtt = hr; break
-                try:
-                    priv = ipaddress.ip_address(ip).is_private or ip.startswith('100.')
-                except ValueError:
-                    priv = True
-                asn = None
-                if not priv:
-                    if ip not in as_cache:
-                        as_cache[ip] = lookup_as(ris, ip2int(ip))
-                    asn = as_cache[ip]
-                loc = ipmap.get(ip)
-                st['hops'] += 1; st['hops_public'] += not priv
-                st['hops_as'] += asn is not None; st['hops_ipmap'] += loc is not None
-                if loc is not None and hr < hav(slat, slon, loc[2], loc[3]) / 100.0 - SOL_SLACK_MS:
-                    loc = None; st['hops_loc_impossible'] += 1
-                st['hops_loc'] += loc is not None
-                hops.append({'ip': ip, 'rtt': round(hr, 2), 'as': asn,
-                             'city': loc and loc[0], 'cc': loc and loc[1],
-                             'lat': loc and loc[2], 'lon': loc and loc[3]})
+                hops.append(map_hop(ip, hr, slat, slon))
             st['traces'] += 1
             if rtt is None:
                 st['traces_no_reply'] += 1; continue
@@ -178,6 +240,14 @@ def main():
             st['hops_loc_kept'] += consistent_chain((slat, slon), (dlat_, dlon_), rtt, hops)
             st['hops_loc_in_replied'] += sum(1 for h in hops if h and h['lat'] is not None)
             out.write(json.dumps({'src': src, 'dst': dst, 'rtt': round(rtt, 2), 'hops': hops}) + '\n')
+    for src, dst, (slat, slon), raw, rtt in (vm_records(d, vm_runs, anchors) if vm_runs else ()):
+        st['vm_traces'] += 1
+        if rtt is None:
+            st['vm_traces_no_reply'] += 1; continue
+        hops = [None if h is None else map_hop(h[0], h[1], slat, slon) for h in raw]
+        dlon_, dlat_ = anchors[dst]['geometry']['coordinates']
+        consistent_chain((slat, slon), (dlat_, dlon_), rtt, hops)
+        out.write(json.dumps({'src': src, 'dst': dst, 'rtt': round(rtt, 2), 'hops': hops}) + '\n')
     out.close(); os.replace(d + '/paths.jsonl.gz.tmp', d + '/paths.jsonl.gz')
     print(dict(st))
     h = max(st['hops'], 1)

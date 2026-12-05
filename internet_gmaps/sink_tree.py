@@ -575,7 +575,11 @@ def load_anchor_mesh(data_dir, cache=True):
     cpath = os.path.join(data_dir, 'sink_paths_v3.pkl')
     if cache and os.path.exists(cpath):
         return pickle.load(open(cpath, 'rb'))
-    anchors = {x['probe']: x for x in json.load(open(os.path.join(data_dir, 'anchors.json'))) if x.get('geometry')}
+    alist = json.load(open(os.path.join(data_dir, 'anchors.json')))
+    vfn = os.path.join(data_dir, 'vm_sources.json')            # cloud VMs as extra traceroute sources (negative probe ids)
+    if os.path.exists(vfn):
+        alist = alist + json.load(open(vfn))
+    anchors = {x['probe']: x for x in alist if x.get('geometry')}
     pts, pid = [], {}
 
     def place(lat, lon):

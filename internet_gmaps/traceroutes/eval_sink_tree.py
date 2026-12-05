@@ -45,7 +45,16 @@ def setup(data):
     floor = P.F[P.node_place[u], P.node_place[v]].astype(float)
     via = np.bincount(path, weights=np.where(np.isfinite(floor), floor, 1e9), minlength=n)
     ok = np.isfinite(direct) & (direct > 0) & (via < 1e8) & (via <= P.rtt + 2)
-    return P, direct, via, ok
+    # paths from cloud VMs (negative source ids, map_hops.py --vm-traces) are training data only: they are never
+    # scored and never held out.  SINK_NO_VM=1 leaves them out of training too (for a with/without comparison).
+    vm = np.asarray(P.meta['src_probe'])[P.src] < 0
+    P.train_extra = ok & vm & (os.environ.get('SINK_NO_VM') != '1')
+    return P, direct, via, ok & ~vm
+
+
+def train_of(P, ok, fold, f):
+    """Training paths when fold f is held out: the other folds' scored pairs plus every training-only path."""
+    return np.flatnonzero((ok & (fold != f)) | P.train_extra)
 
 
 def score(p, rtt, m=slice(None)):

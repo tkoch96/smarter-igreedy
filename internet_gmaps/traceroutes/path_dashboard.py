@@ -34,7 +34,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 IGM = os.path.dirname(HERE)
 sys.path.insert(0, IGM); sys.path.insert(0, os.path.dirname(IGM)); sys.path.insert(0, HERE)
 from sink_tree import SinkTreeModel, SLACK, ARRIVE_KM, edges_of          # noqa: E402
-from eval_sink_tree import setup                                         # noqa: E402
+from eval_sink_tree import setup, train_of                                     # noqa: E402
 from latency_dashboard import K_FOLDS, AS_NAMES, gc_km, reverse_rtt, MAX_RTT_MS                   # noqa: E402
 
 NEAR_MS = 10.0
@@ -125,7 +125,7 @@ def main():
     if not all(int(i) in cands for i in work):
         cands = {}
         for f in range(K_FOLDS):
-            m = SinkTreeModel().fit(P, np.flatnonzero(ok & (fold != f)))
+            m = SinkTreeModel().fit(P, train_of(P, ok, fold, f))
             for i in work[fold[work] == f]:
                 s, d = int(P.src[i]), int(P.dst[i])
                 c = [m.walk_loc(int(P.src_node[s]), d)] + m.stitched(s, d)
@@ -144,9 +144,9 @@ def main():
     # ---- training evidence: every city-changing step of every usable path
     epath, eu, ev = edges_of(P.nodes, P.off)
     ca, cb = ncity[eu], ncity[ev]
-    m_ = (ca != cb) & ok[epath]
+    m_ = (ca != cb) & (ok | P.train_extra)[epath]
     epath, ca, cb = epath[m_], ca[m_], cb[m_]
-    edp = P.node_place[P.dst_node[P.dst[epath]]]; efold = fold[epath]
+    edp = P.node_place[P.dst_node[P.dst[epath]]]; efold = np.where(P.train_extra[epath], -1, fold[epath])
     o = np.argsort(ca, kind='stable'); epath, ca, cb, edp, efold = epath[o], ca[o], cb[o], edp[o], efold[o]
     a_off = np.searchsorted(ca, np.arange(n_city + 1))
 

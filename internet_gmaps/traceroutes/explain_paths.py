@@ -23,7 +23,9 @@ SLACK = 1.3
 def main():
     ap = argparse.ArgumentParser(); ap.add_argument('data'); ap.add_argument('--examples', type=int, default=12)
     a = ap.parse_args(); a.data = os.path.abspath(a.data)
-    anchors = {x['probe']: x for x in json.load(open(a.data + '/anchors.json')) if x.get('geometry')}
+    sys.path.insert(0, HERE)
+    from map_hops import all_anchors
+    anchors = {x['probe']: x for x in all_anchors(a.data) if x.get('geometry')}
     pts, pid = [], {}
 
     def P(lat, lon):

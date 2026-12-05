@@ -27,7 +27,7 @@ import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE)); sys.path.insert(0, HERE)
 from sink_tree import SinkTreeModel, SLACK, ARRIVE_KM          # noqa: E402
-from eval_sink_tree import setup                               # noqa: E402
+from eval_sink_tree import setup, train_of                           # noqa: E402
 from latency_dashboard import K_FOLDS, reverse_rtt             # noqa: E402
 
 TAIL_MS = 100.0
@@ -40,7 +40,7 @@ def known_route(P, ok, fold, cache):
     known = np.full(len(P), np.nan)
     for f in range(K_FOLDS):
         test = np.flatnonzero(ok & (fold == f))
-        m = SinkTreeModel(route='location').fit(P, np.flatnonzero(ok & (fold != f)))
+        m = SinkTreeModel(route='location').fit(P, train_of(P, ok, fold, f))
         nodes, off = P.take(test)
         known[test] = m.predict_paths(nodes, off, P.src[test], P.dst[test])[0]
     np.save(cache, known)
@@ -76,7 +76,7 @@ def candidates(P, ok, fold, want, cache):
         return pickle.load(open(cache, 'rb'))
     want = np.asarray(want); out = {}
     for f in range(K_FOLDS):
-        m = SinkTreeModel().fit(P, np.flatnonzero(ok & (fold != f)))
+        m = SinkTreeModel().fit(P, train_of(P, ok, fold, f))
         for i in want[fold[want] == f]:
             s, d = int(P.src[i]), int(P.dst[i])
             c = [m.walk_loc(int(P.src_node[s]), d)] + m.stitched(s, d)

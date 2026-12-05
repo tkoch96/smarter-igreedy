@@ -21,7 +21,7 @@ was pinged directly from ~63 VMs of known location. These are direct measurement
 usage: python relocate_hops.py DATA_DIR [--vm-pings a.json,b.json]
 """
 import sys, os, json, gzip, glob, math, collections
-from map_hops import load_ipmap, consistent_chain
+from map_hops import load_ipmap, consistent_chain, all_anchors
 NEAR_MS, SLACK_MS, MAX_VIOL = 2.0, 1.0, 0.05
 VM_NEAR_MS = 5.0
 
@@ -34,7 +34,7 @@ def hav(lat1, lon1, lat2, lon2):
 
 def main():
     D = sys.argv[1]
-    anchors = {a['probe']: a for a in json.load(open(D + '/anchors.json')) if a.get('geometry')}
+    anchors = {a['probe']: a for a in all_anchors(D) if a.get('geometry')}
     aloc = {p: (a['geometry']['coordinates'][1], a['geometry']['coordinates'][0]) for p, a in anchors.items()}
     ipmap = load_ipmap(sorted(glob.glob(D + '/geolocations_*.csv.bz2'))[-1])
     src_path = D + '/paths_ipmap_only.jsonl.gz'

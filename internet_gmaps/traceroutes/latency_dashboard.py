@@ -30,7 +30,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 IGM = os.path.dirname(HERE)
 sys.path.insert(0, IGM); sys.path.insert(0, os.path.dirname(IGM)); sys.path.insert(0, HERE)
 from sink_tree import SinkTreeModel, SLACK, edges_of          # noqa: E402
-from eval_sink_tree import setup                              # noqa: E402
+from eval_sink_tree import setup, train_of                          # noqa: E402
 
 K_FOLDS = 5
 N_LOW, N_HIGH, N_SAMPLE = 240, 120, 90            # model too low / too high / random sample
@@ -60,7 +60,7 @@ def predictions(P, ok, cache, route='ensemble'):
     routes = {}                                    # path index -> (node list, how list, per-edge floor, per-edge learned cost)
     for f in range(K_FOLDS):
         t0 = time.time()
-        test = np.flatnonzero(ok & (fold == f)); train = np.flatnonzero(ok & (fold != f))
+        test = np.flatnonzero(ok & (fold == f)); train = train_of(P, ok, fold, f)
         m = SinkTreeModel(route=route).fit(P, train)
         g, gp, (gn, goff), hows = m.predict_pairs(P.src[test], P.dst[test])
         pred[test] = g
