@@ -135,7 +135,8 @@ function summary() {
   const s = D.summary;
   $('#sub').textContent = `${s.n.toLocaleString('en-US')} anchor pairs between ${s.n_anchors} RIPE anchors, each predicted held out · mean measured RTT ${ms(s.mean_rtt)} ms · built ${D.built}`;
   const k = (v, l, d) => `<div class="kpi"><div class="v">${v}</div><div class="l">${l}</div><div class="d sub">${d}</div></div>`;
-  $('#kpis').innerHTML = k(ms(s.model.med) + ' ms', 'Median error, model', 'fiber only ' + ms(s.fiber.med) + ' · one guessed route ' + ms(s.single.med) + ' · old route rule ' + ms(s.legacy.med))
+  $('#kpis').innerHTML = k(ms(s.model.med) + ' ms', 'Median absolute error, model', 'fiber only ' + ms(s.fiber.med) + ' · one guessed route ' + ms(s.single.med) + ' · old route rule ' + ms(s.legacy.med))
+    + k(ms(s.model.mean) + ' ms', 'Average absolute error, model', 'fiber only ' + ms(s.fiber.mean) + ' · one guessed route ' + ms(s.single.mean) + ' · old route rule ' + ms(s.legacy.mean))
     + k(Math.round(s.model.w10) + '%', 'Within 10 ms, model', 'fiber only ' + Math.round(s.fiber.w10) + '% · one guessed route ' + Math.round(s.single.w10) + '%')
     + k(Math.round(s.model.w25) + '%', 'Within 25 ms, model', 'fiber only ' + Math.round(s.fiber.w25) + '%')
     + k(ms(s.model.p99) + ' ms', '99th percentile error', 'fiber only ' + ms(s.fiber.p99) + ' · one guessed route ' + ms(s.single.p99) + ' · old route rule ' + ms(s.legacy.p99))

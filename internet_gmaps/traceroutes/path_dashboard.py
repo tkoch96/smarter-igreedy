@@ -339,7 +339,8 @@ def main():
                    near_ms=NEAR_MS, evid_km=EVID_KM, n_sample=int(len(sample)),
                    exact=float(100 * exact[okx].mean()), cover=float(100 * np.nanmean(cover[okx])), extra=float(100 * np.nanmean(extra[okx])),
                    len10=float(100 * np.mean(np.abs(e_) <= NEAR_MS)), short50=int((e_ < -50).sum()), long50=int((e_ > 50).sum()),
-                   med_len=float(np.median(np.abs(e_))), err_exact=float(np.median(a_err[exact[okx]])), err_diff=float(np.median(a_err[~exact[okx]])),
+                   med_len=float(np.median(np.abs(e_))), mean_len=float(np.mean(np.abs(e_))), lat_med=float(np.median(a_err)), lat_mean=float(np.mean(a_err)),
+                   lat_w10=float(100 * np.mean(a_err <= 10)), lat_p99=float(np.percentile(a_err, 99)), err_exact=float(np.median(a_err[exact[okx]])), err_diff=float(np.median(a_err[~exact[okx]])),
                    err_len10=float(np.median(a_err[np.abs(e_) <= NEAR_MS])), err_short50=float(np.median(a_err[e_ < -50])),
                    edges=edges.tolist(), hist=np.histogram(np.clip(e_, -159.9, 159.9), bins=edges)[0].tolist(),
                    causes={k: int(v) for k, v in share.items()}, turn={k: int(v) for k, v in turn.items()})

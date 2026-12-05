@@ -125,7 +125,7 @@ def main():
     pred = np.where(np.isfinite(R['pred']), R['pred'], fib)
     err = np.where(ok, pred - P.rtt, np.nan); err_f = np.where(ok, fib - P.rtt, np.nan)
     sc = np.flatnonzero(ok)
-    stat = lambda e: dict(med=float(np.median(np.abs(e))), p90=float(np.percentile(np.abs(e), 90)), p99=float(np.percentile(np.abs(e), 99)), w10=float(100 * np.mean(np.abs(e) <= 10)),
+    stat = lambda e: dict(med=float(np.median(np.abs(e))), mean=float(np.mean(np.abs(e))), p90=float(np.percentile(np.abs(e), 90)), p99=float(np.percentile(np.abs(e), 99)), w10=float(100 * np.mean(np.abs(e) <= 10)),
                           w25=float(100 * np.mean(np.abs(e) <= 25)), bias=float(np.median(e)))
     edges = np.arange(-160, 161, 10)
     hist = lambda e: np.histogram(np.clip(e, -159.9, 159.9), bins=edges)[0].tolist()

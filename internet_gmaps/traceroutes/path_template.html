@@ -112,7 +112,7 @@ td.hl-real { color: var(--ok); font-weight: 600 } td.hl-guess { color: var(--est
   <div class="panel">
     <h2>Predicted route length minus real route length, all pairs</h2>
     <div id="chart"></div>
-    <p class="note">In ms of fiber delay along the cities, 10 ms bins (ends include everything beyond ±160). Left of zero the model missed a detour; right of zero it invented one.</p>
+    <p class="note">In ms of fiber delay along the cities, 10 ms bins (ends include everything beyond ±160). Left of zero the model missed a detour; right of zero it invented one. Absolute route length error: median <b id="lmed"></b> ms, average <b id="lmean"></b> ms.</p>
     <h2 style="margin-top:14px">Rule behind the first wrong turn</h2>
     <div id="turn"></div>
   </div>
@@ -154,10 +154,13 @@ function summary() {
   $('#sub').textContent = `${num(s.n)} anchor pairs between ${s.n_anchors} RIPE anchors, each route predicted held out · ${num(s.n_city)} cities · built ${D.built}`;
   $('#akm').textContent = s.arrive_km; $('#nms').textContent = s.near_ms; $('#ekm').textContent = num(s.evid_km);
   const k = (v, l, d) => `<div class="kpi"><div class="v">${v}</div><div class="l">${l}</div><div class="d sub">${d}</div></div>`;
-  $('#kpis').innerHTML = k(Math.round(s.exact) + '%', 'Same city sequence', `RTT error then ${ms(s.err_exact)} ms, otherwise ${ms(s.err_diff)} ms (median)`)
+  $('#kpis').innerHTML = k(ms(s.lat_med) + ' ms', 'Median absolute latency error', `within 10 ms ${Math.round(s.lat_w10)}% · 99th percentile ${ms(s.lat_p99)} ms`)
+    + k(ms(s.lat_mean) + ' ms', 'Average absolute latency error', 'all pairs, predicted minus measured RTT')
+    + k(Math.round(s.exact) + '%', 'Same city sequence', `RTT error then ${ms(s.err_exact)} ms, otherwise ${ms(s.err_diff)} ms (median)`)
     + k(Math.round(s.cover) + '%', 'Real cities visited', `${Math.round(s.extra)}% of predicted cities are not on the real path`)
-    + k(Math.round(s.len10) + '%', `Route length within ${s.near_ms} ms`, `median length error ${ms(s.med_len)} ms`)
+    + k(Math.round(s.len10) + '%', `Route length within ${s.near_ms} ms`, `route length error: median ${ms(s.med_len)} ms, average ${ms(s.mean_len)} ms`)
     + k(num(s.short50), 'Missed detours (50+ ms)', `RTT error there ${ms(s.err_short50)} ms (median) · invented detours ${num(s.long50)}`);
+  $('#lmed').textContent = ms(s.med_len); $('#lmean').textContent = ms(s.mean_len);
   const tot = s.n_sample; $('#csub').textContent = `(${num(tot)} random pairs)`;
   $('#cbar').innerHTML = CORDER.map(c => `<div class="c-${c}" style="width:${100 * (s.causes[c] || 0) / tot}%" title="${CAUSE[c]} ${Math.round(100 * (s.causes[c] || 0) / tot)}%"></div>`).join('');
   const ch = $('#cchips'); ch.innerHTML = '';
