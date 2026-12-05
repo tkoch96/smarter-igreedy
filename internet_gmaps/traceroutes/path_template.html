@@ -1,0 +1,291 @@
+<meta charset="utf-8">
+<title>Path Prediction Inspector</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<style>
+/* layout: controls on top, summary band, then target list (left) beside one target's case file (right) */
+:root {
+  --bg: #f6f7f9; --panel: #ffffff; --line: #dfe3ea; --fg: #171c26; --muted: #5d6676; --faint: #98a1b0;
+  --accent: #2456c9; --accent-soft: #e4ebfb; --compare: #8a4fbf;
+  --ok: #2c8a57; --coverage: #6f7b8f; --selection: #b7791f; --estimation: #c23b3b; --none: #8a4fbf;
+  --land: #e3e7ee; --sea: #f6f7f9; --disc: #2456c9; --truth: #171c26;
+  --sans: Inter, system-ui, -apple-system, "Segoe UI", sans-serif; --mono: "IBM Plex Mono", ui-monospace, Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --bg: #12151b; --panel: #1a1e27; --line: #2c3340; --fg: #e7eaf0; --muted: #a0a9b8; --faint: #6b7483;
+  --accent: #7ea2ff; --accent-soft: #232f4d; --compare: #c59bf0;
+  --ok: #5fc48a; --coverage: #9aa5b8; --selection: #e2ab4f; --estimation: #f07878; --none: #c59bf0;
+  --land: #262c38; --sea: #12151b; --disc: #7ea2ff; --truth: #ffffff; color-scheme: dark } }
+:root[data-theme="dark"] {
+  --bg: #12151b; --panel: #1a1e27; --line: #2c3340; --fg: #e7eaf0; --muted: #a0a9b8; --faint: #6b7483;
+  --accent: #7ea2ff; --accent-soft: #232f4d; --compare: #c59bf0;
+  --ok: #5fc48a; --coverage: #9aa5b8; --selection: #e2ab4f; --estimation: #f07878; --none: #c59bf0;
+  --land: #262c38; --sea: #12151b; --disc: #7ea2ff; --truth: #ffffff; color-scheme: dark }
+* { box-sizing: border-box }
+body { background: var(--bg); color: var(--fg); font-family: var(--sans); font-size: 14px; line-height: 1.45;
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); padding-block: 16px 40px }
+h1 { font-size: 20px; font-weight: 600; margin: 0 }
+h2 { font-size: 13px; font-weight: 600; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 0 0 8px }
+.sub { color: var(--muted); font-size: 13px }
+.mono, td.num, .kv b { font-family: var(--mono); font-variant-numeric: tabular-nums }
+.top { display: flex; flex-wrap: wrap; gap: 12px 24px; align-items: flex-end; margin-bottom: 14px }
+.top .grow { flex: 1 1 260px; min-width: 0 }
+.ctl { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted) }
+select, input[type=search] { font: inherit; color: var(--fg); background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; min-width: 0; max-width: 100% }
+.seg { display: flex; flex-wrap: wrap; gap: 4px }
+.seg button, .chip, .btn { font: inherit; font-size: 13px; color: var(--fg); background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 5px 10px; cursor: pointer }
+.seg button[aria-pressed=true], .chip[aria-pressed=true] { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); font-weight: 600 }
+button:focus-visible, select:focus-visible, input:focus-visible, tr:focus-visible, canvas:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px }
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 14px; min-width: 0 }
+.summary { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1.4fr); gap: 14px; margin-bottom: 14px }
+.kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 10px; margin-bottom: 14px }
+.kpi .v { font-family: var(--mono); font-size: 22px; font-weight: 500 }
+.kpi .l { font-size: 12px; color: var(--muted) }
+.kpi .d { font-size: 12px; font-family: var(--mono) }
+.causebar { display: flex; height: 22px; border-radius: 5px; overflow: hidden; gap: 2px; background: var(--panel) }
+.causebar div { min-width: 2px }
+.causes { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px }
+.chip { display: inline-flex; align-items: center; gap: 6px }
+.dot { width: 10px; height: 10px; border-radius: 3px; display: inline-block; flex: none }
+.c-ok { background: var(--ok) } .c-coverage { background: var(--coverage) } .c-selection { background: var(--selection) } .c-estimation { background: var(--estimation) } .c-none { background: var(--none) }
+.main { display: grid; grid-template-columns: minmax(0, 0.95fr) minmax(0, 1.25fr); gap: 14px; align-items: start }
+@media (max-width: 980px) { .summary, .main { grid-template-columns: minmax(0, 1fr) } }
+.scroll { overflow: auto; max-height: 640px; border: 1px solid var(--line); border-radius: 6px }
+.scroll.short { max-height: 260px }
+table { border-collapse: collapse; width: 100%; font-size: 13px }
+th { position: sticky; top: 0; background: var(--panel); text-align: left; font-weight: 600; color: var(--muted); font-size: 12px; padding: 6px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; z-index: 1 }
+th.sort { cursor: pointer } th.sort:hover { color: var(--fg) }
+td { padding: 5px 8px; border-bottom: 1px solid var(--line); white-space: nowrap }
+td.num, th.num { text-align: right }
+tbody tr.row { cursor: pointer } tbody tr.row:hover { background: var(--accent-soft) }
+tbody tr.sel { background: var(--accent-soft); box-shadow: inset 3px 0 0 var(--accent) }
+.tag { display: inline-flex; align-items: center; gap: 5px; font-size: 12px }
+.bad { color: var(--estimation) } .good { color: var(--ok) } .warn { color: var(--selection) }
+.verdict { border-left: 3px solid var(--line); padding: 2px 0 2px 12px; margin: 10px 0 12px; max-width: 70ch }
+.verdict.estimation { border-color: var(--estimation) } .verdict.selection { border-color: var(--selection) } .verdict.coverage { border-color: var(--coverage) } .verdict.ok { border-color: var(--ok) } .verdict.none { border-color: var(--none) }
+.kv { display: flex; flex-wrap: wrap; gap: 6px 18px; font-size: 13px; color: var(--muted); margin-bottom: 8px }
+.kv b { color: var(--fg); font-weight: 500 }
+.mapwrap { position: relative; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; background: var(--sea) }
+canvas#map { display: block; width: 100%; height: 400px; touch-action: none; cursor: grab }
+.mapbtns { position: absolute; top: 8px; right: 8px; display: flex; gap: 4px }
+.legend { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 12px; color: var(--muted); margin: 8px 0 14px }
+.legend span { display: inline-flex; align-items: center; gap: 5px }
+.lg { width: 14px; height: 14px; flex: none }
+#tip { position: fixed; pointer-events: none; background: var(--fg); color: var(--bg); font-size: 12px; padding: 5px 8px; border-radius: 5px; max-width: 280px; z-index: 20; white-space: pre-line }
+.sect { margin-top: 16px }
+.replay { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 4px 0 8px } .replay input[type=range] { flex: 1 1 140px; min-width: 100px; accent-color: var(--selection) } .replay .pos { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums }
+.rpcap { flex-basis: 100%; border-left: 3px solid var(--selection); padding: 2px 0 2px 12px; margin-top: 4px; max-width: 75ch; min-height: 5.5em }
+.copy { font: inherit; font-size: 12px; margin-left: 6px; padding: 0 4px; border: 1px solid var(--line); border-radius: 4px; background: var(--panel); color: var(--muted); cursor: pointer; opacity: .55 } tr:hover .copy, .copy:focus-visible, .kv .copy { opacity: 1 }
+.note { font-size: 12px; color: var(--muted); margin: 6px 0 0; max-width: 75ch }
+svg text { font-family: var(--sans); font-size: 11px; fill: var(--muted) }
+.empty { color: var(--muted); padding: 30px 10px; text-align: center }
+
+.bars { display: grid; grid-template-columns: 84px 1fr 64px; gap: 6px 10px; align-items: center; font-size: 12px; color: var(--muted); margin: 6px 0 4px }
+.bar { display: flex; height: 18px; border-radius: 4px; overflow: hidden; gap: 2px; background: transparent }
+.bar div { min-width: 2px; height: 100% }
+.p-fiber { background: var(--accent) } .p-path { background: var(--selection) } .p-nodal { background: var(--compare) } .p-edge { background: var(--estimation) } .p-other { background: var(--coverage) } .p-meas { background: var(--ok) }
+details { border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px; margin-top: 8px } details[open] { padding-bottom: 10px }
+summary { cursor: pointer; font-size: 13px } summary b { font-weight: 600 }
+td.wrap { white-space: normal; min-width: 180px }
+.src-vm { color: var(--ok) } .src-db { color: var(--muted) } .unused { opacity: .55 }
+.c-near { background: var(--faint) } .c-truth { background: var(--none) } .c-choice { background: var(--estimation) } .c-unused { background: var(--selection) }
+.verdict.near { border-color: var(--faint) } .verdict.truth { border-color: var(--none) } .verdict.choice { border-color: var(--estimation) } .verdict.unused { border-color: var(--selection) }
+.chainrow { display: flex; flex-wrap: wrap; gap: 4px 6px; align-items: center; margin: 4px 0 }
+.city { border: 1px solid var(--line); border-radius: 5px; padding: 1px 6px; font-size: 12px; background: var(--panel) }
+.city.hit { border-color: var(--ok); color: var(--ok) } .city.miss { border-color: var(--selection); color: var(--selection) } .city.extra { border-color: var(--estimation); color: var(--estimation) }
+.lab { font-size: 12px; color: var(--muted); flex: 0 0 74px }
+tr.chosen { box-shadow: inset 3px 0 0 var(--selection) }
+td.hl-real { color: var(--ok); font-weight: 600 } td.hl-guess { color: var(--estimation); font-weight: 600 }
+</style>
+
+<div class="top">
+  <div class="grow"><h1>Path Prediction Inspector</h1><div class="sub" id="sub"></div></div>
+</div>
+<div class="summary">
+  <div class="panel">
+    <div class="kpis" id="kpis"></div>
+    <h2>Why predicted paths are wrong <span id="csub" class="sub" style="text-transform:none;letter-spacing:0;font-weight:400"></span></h2>
+    <div class="causebar" id="cbar"></div>
+    <div class="causes" id="cchips"></div>
+    <p class="note">A path is a sequence of cities (places within <span id="akm"></span> km count as one). Every pair's route is predicted with that pair's own traceroute held out, then compared with it. Near miss: other cities, but the route is as long as the real one (within <span id="nms"></span> ms of fiber delay). Real path doubtful: under half its hops are located, or one hop adds 100+ ms its cities cannot explain. Wrong choice: the model built several candidate routes and one of the others was right. Evidence unused: every step of the real path appears in traceroutes the model was allowed to use, toward destinations within <span id="ekm"></span> km, and no candidate followed them. No evidence: some step of the real path was never seen. Click a cause to filter the list.</p>
+  </div>
+  <div class="panel">
+    <h2>Predicted route length minus real route length, all pairs</h2>
+    <div id="chart"></div>
+    <p class="note">In ms of fiber delay along the cities, 10 ms bins (ends include everything beyond ±160). Left of zero the model missed a detour; right of zero it invented one.</p>
+    <h2 style="margin-top:14px">Rule behind the first wrong turn</h2>
+    <div id="turn"></div>
+  </div>
+</div>
+<div class="main">
+  <div class="panel">
+    <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:8px">
+      <h2 style="margin:0;flex:1 1 auto">Pairs <span id="count" class="sub" style="text-transform:none;letter-spacing:0;font-weight:400"></span></h2>
+      <input type="search" id="q" placeholder="Filter by city, country or network" aria-label="Filter pairs">
+    </div>
+    <div class="causes" id="cats" style="margin:0 0 8px"></div>
+    <div class="scroll"><table id="ptable"><thead></thead><tbody></tbody></table></div>
+    <p class="note">The list holds the worst missed detours, the worst invented detours, routes of the right length through the wrong cities, and a random sample for scale (at most four per anchor in each group). It is not every pair. Cause shares above come from a separate random sample of all pairs.</p>
+  </div>
+  <div class="panel" id="detail"><div class="empty">Select a pair.</div></div>
+</div>
+<div id="tip" hidden></div>
+<script>
+const D = /*__DATA__*/null;
+const $ = (s, r = document) => r.querySelector(s), el = (t, a = {}, h = '') => { const e = document.createElement(t); for (const k in a) e.setAttribute(k, a[k]); e.innerHTML = h; return e };
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const ms = x => x == null || !isFinite(x) ? '–' : (Math.abs(x) < 10 ? x.toFixed(1) : Math.round(x).toLocaleString('en-US'));
+const sgn = x => (x > 0 ? '+' : x < 0 ? '−' : '') + ms(Math.abs(x));
+const km = x => Math.round(x).toLocaleString('en-US'), num = x => x.toLocaleString('en-US');
+const CN = c => c == null ? '–' : (D.cities[c] || '?'), cn = c => esc(CN(c).split(',')[0]);
+const CAT = { all: 'All', short: 'Missed detour', long: 'Invented detour', wrong: 'Right length, wrong cities', sample: 'Random sample' };
+const CAUSE = { ok: 'Same cities', near: 'Near miss', choice: 'Wrong choice', unused: 'Evidence unused', coverage: 'No evidence', truth: 'Real path doubtful' };
+const CORDER = ['ok', 'near', 'choice', 'unused', 'coverage', 'truth'];
+const FAM = { tree: 'Seen for this network and this destination', own: "This source's own path to a nearby destination", net: 'This network, toward the destination city', loc: 'Location rule (any network)', none: 'Route ended early', prior: 'No knowledge: straight to the destination', arrive: "In the destination's city" };
+const howShort = h => !h ? 'source' : h.startsWith('own') ? "this source's own traced path to a nearby destination" : h === 'tree' ? 'seen: this network, this destination' : h === 'prior' ? 'no knowledge: straight to the destination' : h === 'arrive' ? "in the destination's city" : h.startsWith('net') ? 'this network, toward this destination city' : (() => { const [, rs, rd] = h.split(':').map(Number); return (rs ? `places within ${num(rs)} km of here` : 'this city') + ' → ' + (rd ? `within ${num(rd)} km of the destination` : 'the destination city') })();
+const S = { cat: 'all', cause: null, q: '', sort: 'adl', dir: -1, c: null };
+const collapse = st => { const o = []; for (const x of st) { if (o.length && o[o.length - 1].c === x.c) { const l = o[o.length - 1]; if (x.asn && !l.as.includes(x.asn)) l.as.push(x.asn); if (x.rtt != null) l.rtt = l.rtt ?? x.rtt } else o.push({ c: x.c, lat: x.lat, lon: x.lon, as: x.asn ? [x.asn] : [], rtt: x.rtt, how: x.how }) } return o };
+D.cases.forEach((c, k) => { c.k = k; c.dl = c.glen - c.tlen; c.adl = Math.abs(c.dl); c.err = c.pred - c.rtt; c.from = c.s.name; c.to = c.d.name; c.cov = 100 * c.cover; c.ext = 100 * c.extra; c.R = collapse(c.real); c.ch = c.cands.find(x => x.chosen); c.G = collapse(c.ch.stops); c.co = CORDER.indexOf(c.cause) });
+
+function tip(e, text) { const t = $('#tip'); t.textContent = text; t.hidden = false; const w = t.offsetWidth, h = t.offsetHeight; t.style.left = Math.max(4, Math.min(innerWidth - w - 4, e.clientX + 12)) + 'px'; t.style.top = Math.max(4, Math.min(innerHeight - h - 4, e.clientY + 14)) + 'px' }
+
+function summary() {
+  const s = D.summary;
+  $('#sub').textContent = `${num(s.n)} anchor pairs between ${s.n_anchors} RIPE anchors, each route predicted held out · ${num(s.n_city)} cities · built ${D.built}`;
+  $('#akm').textContent = s.arrive_km; $('#nms').textContent = s.near_ms; $('#ekm').textContent = num(s.evid_km);
+  const k = (v, l, d) => `<div class="kpi"><div class="v">${v}</div><div class="l">${l}</div><div class="d sub">${d}</div></div>`;
+  $('#kpis').innerHTML = k(Math.round(s.exact) + '%', 'Same city sequence', `RTT error then ${ms(s.err_exact)} ms, otherwise ${ms(s.err_diff)} ms (median)`)
+    + k(Math.round(s.cover) + '%', 'Real cities visited', `${Math.round(s.extra)}% of predicted cities are not on the real path`)
+    + k(Math.round(s.len10) + '%', `Route length within ${s.near_ms} ms`, `median length error ${ms(s.med_len)} ms`)
+    + k(num(s.short50), 'Missed detours (50+ ms)', `RTT error there ${ms(s.err_short50)} ms (median) · invented detours ${num(s.long50)}`);
+  const tot = s.n_sample; $('#csub').textContent = `(${num(tot)} random pairs)`;
+  $('#cbar').innerHTML = CORDER.map(c => `<div class="c-${c}" style="width:${100 * (s.causes[c] || 0) / tot}%" title="${CAUSE[c]} ${Math.round(100 * (s.causes[c] || 0) / tot)}%"></div>`).join('');
+  const ch = $('#cchips'); ch.innerHTML = '';
+  for (const c of CORDER) { const b = el('button', { class: 'chip', 'aria-pressed': S.cause === c }, `<span class="dot c-${c}"></span>${CAUSE[c]} <span class="mono">${Math.round(100 * (s.causes[c] || 0) / tot)}%</span>`); b.onclick = () => { S.cause = S.cause === c ? null : c; summary(); table() }; ch.append(b) }
+  const tt = Object.entries(s.turn).sort((a, b) => b[1] - a[1]), tn = tt.reduce((a, b) => a + b[1], 0) || 1;
+  $('#turn').innerHTML = `<div class="scroll short" style="max-height:none"><table><tbody>${tt.map(([f, v]) => `<tr><td>${FAM[f] || f}</td><td class="num">${Math.round(100 * v / tn)}%</td></tr>`).join('')}</tbody></table></div><p class="note">Of the wrong routes in the random sample (near misses left out): which rule chose the first city that is not on the real path.</p>`;
+  const W = 560, H = 190, L = 44, R = 10, T = 10, B = 30, n = s.hist.length, mx = Math.max(...s.hist);
+  const x = i => L + (W - L - R) * i / n, y = v => T + (H - T - B) * (1 - v / mx);
+  let g = `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Histogram of route length error">`;
+  for (const f of [0, .5, 1]) g += `<line x1="${L}" x2="${W - R}" y1="${y(mx * f)}" y2="${y(mx * f)}" stroke="var(--line)"/><text x="${L - 6}" y="${y(mx * f) + 4}" text-anchor="end">${Math.round(mx * f / 1000)}k</text>`;
+  s.edges.forEach((e, i) => { if (e % 40 === 0) g += `<text x="${x(i)}" y="${H - 10}" text-anchor="middle">${e > 0 ? '+' : ''}${e}</text>` });
+  s.hist.forEach((v, i) => { g += `<rect class="hb" data-i="${i}" x="${x(i) + 1}" y="${y(v)}" width="${x(1) - x(0) - 2}" height="${H - B - y(v)}" fill="var(--accent)"/>` });
+  $('#chart').innerHTML = g + '</svg>';
+  for (const r of $('#chart').querySelectorAll('.hb')) { const i = +r.dataset.i; r.onmousemove = e => tip(e, `${s.edges[i]} to ${s.edges[i + 1]} ms\n${num(s.hist[i])} pairs`); r.onmouseleave = () => $('#tip').hidden = true }
+}
+
+const COLS = [['from', 'From', 0], ['to', 'To', 0], ['km', 'km', 1], ['dl', 'Length error ms', 1], ['adl', '|Length error|', 1], ['cov', 'Real cities visited', 1], ['ext', 'Extra cities', 1], ['err', 'RTT error ms', 1], ['co', 'Cause', 0]];
+function table() {
+  const cats = $('#cats'); cats.innerHTML = '';
+  for (const c in CAT) { const n = c === 'all' ? D.cases.length : D.cases.filter(x => x.cat === c).length; const b = el('button', { class: 'chip', 'aria-pressed': S.cat === c }, `${CAT[c]} <span class="mono">${n}</span>`); b.onclick = () => { S.cat = c; table() }; cats.append(b) }
+  let rs = D.cases.filter(c => (S.cat === 'all' || c.cat === S.cat) && (!S.cause || c.cause === S.cause) && (!S.q || (c.from + ' ' + c.to + ' ' + c.s.asn + ' ' + c.d.asn + ' ' + c.R.map(x => CN(x.c)).join(' ')).toLowerCase().includes(S.q)));
+  rs.sort((a, b) => { const x = a[S.sort], y = b[S.sort]; return (typeof x === 'string' ? x.localeCompare(y) : x - y) * S.dir });
+  $('#count').textContent = `${rs.length} of ${D.cases.length}` + (S.cause ? ` · ${CAUSE[S.cause]}` : '');
+  $('#ptable thead').innerHTML = '<tr>' + COLS.map(([k, l, n]) => `<th class="sort${n ? ' num' : ''}" data-k="${k}">${l}${S.sort === k ? (S.dir < 0 ? ' ↓' : ' ↑') : ''}</th>`).join('') + '</tr>';
+  for (const th of $('#ptable thead').querySelectorAll('th')) th.onclick = () => { const k = th.dataset.k; if (S.sort === k) S.dir = -S.dir; else { S.sort = k; S.dir = k === 'from' || k === 'to' || k === 'co' ? 1 : -1 } table() };
+  $('#ptable tbody').innerHTML = rs.map(c => `<tr class="row${c.k === S.c ? ' sel' : ''}" data-k="${c.k}" tabindex="0"><td>${esc(c.from)}</td><td>${esc(c.to)}</td><td class="num">${km(c.km)}</td><td class="num ${c.adl > 25 ? 'bad' : c.adl <= 10 ? 'good' : ''}">${sgn(c.dl)}</td><td class="num">${ms(c.adl)}</td><td class="num">${Math.round(c.cov)}%</td><td class="num">${Math.round(c.ext)}%</td><td class="num">${sgn(c.err)}</td><td><span class="tag"><span class="dot c-${c.cause}"></span>${CAUSE[c.cause]}</span></td></tr>`).join('') || `<tr><td colspan="9" class="empty">No pairs match.</td></tr>`;
+  for (const tr of $('#ptable tbody').querySelectorAll('tr.row')) { const go = () => { const k = +tr.dataset.k; if (k === S.c) return; S.c = k; for (const x of $('#ptable tbody').querySelectorAll('tr.sel')) x.classList.remove('sel'); tr.classList.add('sel'); detail() };
+    let down = null; tr.onmousedown = e => { down = [e.clientX, e.clientY] }; tr.onclick = e => { if ((down && Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 4) || String(getSelection())) return; go() }; tr.onkeydown = e => { if (e.key === 'Enter') go() } }
+}
+
+function hopTable(hops, endRtt) {
+  return `<div class="scroll short"><table><thead><tr><th class="num">Hop</th><th>Address</th><th class="num">RTT ms</th><th>Network</th><th>Location</th><th>Located by</th></tr></thead><tbody>` + hops.map((h, i) => h === null
+    ? `<tr class="unused"><td class="num">${i + 1}</td><td colspan="5">no reply</td></tr>`
+    : `<tr class="${h[5] ? '' : 'unused'}"><td class="num">${i + 1}</td><td class="mono">${esc(h[0])}</td><td class="num">${ms(h[1])}</td><td>${esc(h[2]) || '–'}</td><td>${esc(h[3]) || '–'}</td><td class="${h[4] === 'vm' ? 'src-vm' : 'src-db'}">${ { vm: 'our VM ping', db: 'location database', anchor: 'nearby anchor', '': '' }[h[4]] }${h[3] && !h[5] ? ' (not used: inconsistent)' : ''}</td></tr>`).join('')
+    + (endRtt == null ? '' : `<tr><td class="num">end</td><td>destination</td><td class="num">${ms(endRtt)}</td><td colspan="3"></td></tr>`) + `</tbody></table></div>`;
+}
+const chips = (seq, other, cls, key) => seq.map(x => `<span class="city ${other.has(x.c) ? 'hit' : cls}" title="${esc(CN(x.c))}${x.as.length ? '\n' + esc(x.as.join(', ')) : ''}">${cn(x.c)}${key && x[key] != null ? ` <span class="mono sub">${ms(x[key])}</span>` : ''}</span>`).join('<span class="sub">→</span>');
+
+function verdict(c) {
+  const d = c.div; let s = '';
+  if (c.cause === 'ok') return `The predicted route passes through the same cities as the real one. Predicted RTT ${ms(c.pred)} ms, measured ${ms(c.rtt)} ms.`;
+  s += `The real path runs ${ms(c.tlen)} ms of fiber delay through ${c.R.length} cities; the predicted one ${ms(c.glen)} ms through ${c.G.length} (<b>${sgn(c.dl)} ms</b>). It visits ${Math.round(c.cov)}% of the real cities. `;
+  if (d) s += `They part at <b>${cn(d.at)}</b>: real traffic went on to <b>${cn(d.real)}</b>, the model to <b>${cn(d.guess)}</b> (${howShort(d.how)}). `;
+  const alt = c.cands.filter(x => !x.chosen && (x.exact || Math.abs(x.dlen) <= D.summary.near_ms)).length;
+  if (c.cause === 'near') s += 'The length is right, so the latency barely suffers; the cities differ.';
+  if (c.cause === 'truth') s += `<b>The real path itself is doubtful:</b> ` + (c.loc < 0.5 ? `only ${Math.round(100 * c.loc)}% of its hops are located. ` : '') + (c.jump[0] > 100 ? `one step (${cn(c.jump[1])} → ${cn(c.jump[2])}) adds ${ms(c.jump[0])} ms more than fiber between those cities allows, so a hop is probably misplaced or hidden.` : '');
+  if (c.cause === 'choice') s += `<b>Wrong choice:</b> ${alt} of the other ${c.cands.length - 1} candidate routes ${alt === 1 ? 'was' : 'were'} right; the middle-of-candidates vote picked this one.`;
+  if (c.cause === 'unused') s += `<b>Evidence unused:</b> every step of the real path was in traceroutes the model could use, toward destinations within ${num(D.summary.evid_km)} km, and none of its ${c.cands.length} candidates followed them.`;
+  if (c.cause === 'coverage') { const m = c.steps.find(x => x[5] === 0); s += `<b>No evidence:</b> the real step ${m ? cn(m[0]) + ' → ' + cn(m[1]) : ''} was never seen toward a destination within ${num(D.summary.evid_km)} km.` }
+  return s;
+}
+
+function detail() {
+  const c = D.cases[S.c], box = $('#detail'); if (!c) return;
+  const Rset = new Set(c.R.map(x => x.c)), Gset = new Set(c.G.map(x => x.c)), d = c.div;
+  const evRow = e => `<tr><td>${e[0] == null ? 'any destination' : e[0] === 0 ? 'the destination city' : 'within ' + num(e[0]) + ' km of the destination'}</td><td class="num">${num(e[1])}</td><td class="num hl-real">${num(e[3])}</td><td class="num hl-guess">${num(e[4])}</td><td class="wrap">${e[2].map(([x, v]) => `<span class="${x === d.real ? 'good' : x === d.guess ? 'bad' : ''}">${cn(x)} ${num(v)}</span>`).join(' · ') || '–'}</td></tr>`;
+  const ex = (o, lab) => o ? `<details><summary><b>${lab}:</b> ${esc(o.s)} → ${esc(o.d)} · destination ${km(o.dkm)} km from this one · measured ${ms(o.rtt)} ms</summary><div style="margin-top:8px">${hopTable(o.hops, o.rtt)}</div></details>` : '';
+  box.innerHTML = `<h2>Pair</h2>
+    <div class="kv"><span>From <b>${esc(c.s.name)}</b> · ${esc(c.s.asn)} · anchor ${c.s.probe}</span><span>To <b>${esc(c.d.name)}</b> · ${esc(c.d.asn)} · anchor ${c.d.probe}</span><span>Distance <b>${km(c.km)} km</b></span><span>Measured <b>${ms(c.rtt)} ms</b></span><span>Predicted <b>${ms(c.pred)} ms</b></span><span>Fiber only <b>${ms(c.fib)} ms</b></span><span>Cause <b>${CAUSE[c.cause]}</b></span></div>
+    <div class="verdict ${c.cause}">${verdict(c)}</div>
+    <div class="sect"><h2>Real path and predicted path, city by city</h2>
+      <div class="chainrow"><span class="lab">Real</span>${chips(c.R, Gset, 'miss', 'rtt')}</div>
+      <div class="chainrow"><span class="lab">Predicted</span>${chips(c.G, Rset, 'extra')}</div>
+      <p class="note">Green: on both. Amber: a real city the prediction skips. Red: a predicted city the real path does not touch. Numbers on the real path are the RTT measured at that city, ms.</p></div>
+    <div class="sect"><h2>Map</h2><div class="mapwrap"><canvas id="map" tabindex="0" aria-label="Map of the real path, the predicted route and the other candidates"></canvas><div class="mapbtns"><button class="btn" id="zin" aria-label="Zoom in">+</button><button class="btn" id="zout" aria-label="Zoom out">−</button><button class="btn" id="zfit">Fit</button><button class="btn" id="zworld">World</button></div></div>
+      <div class="legend"><span><svg class="lg" viewBox="0 0 14 14"><circle cx="7" cy="7" r="4" fill="var(--ok)"/></svg>real path (held out)</span><span><svg class="lg" viewBox="0 0 14 14"><circle cx="7" cy="7" r="5" fill="var(--panel)" stroke="var(--selection)" stroke-width="2"/></svg>predicted route (numbered)</span><span><svg class="lg" viewBox="0 0 14 14"><line x1="1" y1="7" x2="13" y2="7" stroke="var(--faint)" stroke-width="1.5"/></svg>other candidates</span><span><svg class="lg" viewBox="0 0 14 14"><line x1="1" y1="7" x2="13" y2="7" stroke="var(--accent)" stroke-width="2.5"/></svg>fiber path</span><span><svg class="lg" viewBox="0 0 14 14"><circle cx="7" cy="7" r="5" fill="none" stroke="var(--estimation)" stroke-width="2"/></svg>where they part</span></div></div>
+    ${d ? `<div class="sect"><h2>The first wrong turn: ${cn(d.at)}</h2>
+      <p style="margin:0 0 8px;max-width:75ch">Real traffic left ${cn(d.at)} for <b class="good">${cn(d.real)}</b>. The model sent it to <b class="bad">${cn(d.guess)}</b>, by the rule: ${howShort(d.how)}. What the traceroutes it could use say about traffic leaving ${cn(d.at)}:</p>
+      <div class="scroll short" style="max-height:none"><table><thead><tr><th>Traceroutes toward</th><th class="num">Leaving ${cn(d.at)}</th><th class="num">to ${cn(d.real)}</th><th class="num">to ${cn(d.guess)}</th><th>Most common next cities</th></tr></thead><tbody>${d.ev.map(evRow).join('')}</tbody></table></div>
+      ${ex(d.ex.real, 'Nearest example of the real step')}${ex(d.ex.guess, 'Nearest example of the predicted step')}
+      <p class="note">Counts are over all networks and all sources, this pair's own traceroute (both directions) left out. The model's own rules are narrower: they ask first about this network and this source.</p></div>` : ''}
+    <div class="sect"><h2>Candidate routes the model built (${c.cands.length})</h2><div class="scroll short" style="max-height:none"><table><thead><tr><th>#</th><th>Built from</th><th>Cities</th><th class="num">Predicted ms</th><th class="num" title="Fiber delay along this route minus along the real one">Length error ms</th><th class="num">Real cities visited</th></tr></thead><tbody>${c.cands.map((x, i) => `<tr class="${x.chosen ? 'chosen' : ''}"><td>${i + 1}${x.chosen ? ' <b class="warn">chosen</b>' : ''}${x.exact ? ' <b class="good">= real</b>' : ''}</td><td>${x.kind === 'walk' ? 'location walk' : "source's own path"}</td><td class="wrap">${chips(collapse(x.stops), Rset, 'extra')}</td><td class="num">${ms(x.pred)}</td><td class="num ${Math.abs(x.dlen) <= 10 ? 'good' : Math.abs(x.dlen) > 25 ? 'bad' : ''}">${sgn(x.dlen)}</td><td class="num">${Math.round(100 * x.cover)}%</td></tr>`).join('')}</tbody></table></div>
+      <p class="note">The model predicts with the middle candidate by predicted RTT (measured: ${ms(c.rtt)} ms). Candidate 1 is the location walk; the others follow one of this source's own traced paths to a nearby destination until it meets a network known to carry traffic to this destination.</p></div>
+    <div class="sect"><h2>Predicted route, stop by stop (${c.ch.stops.length})</h2><div class="scroll short"><table><thead><tr><th class="num">#</th><th>City</th><th>Network</th><th class="num">Leg fiber ms</th><th class="num">Leg cost ms</th><th>Why this next stop</th></tr></thead><tbody>${c.ch.stops.map((r, i) => `<tr><td class="num">${i + 1}</td><td class="${Rset.has(r.c) ? '' : 'bad'}">${esc(CN(r.c))}</td><td>${esc(r.asn) || '–'}</td><td class="num">${i ? ms(r.floor) : ''}</td><td class="num">${i ? ms(r.cost) : ''}</td><td class="wrap">${howShort(i ? r.how : '')}</td></tr>`).join('')}</tbody></table></div></div>
+    <div class="sect"><h2>Was each step of the real path in the traceroutes we could use?</h2><div class="scroll short" style="max-height:none"><table><thead><tr><th>Real step</th><th class="num">Same destination city</th><th class="num">within 150 km</th><th class="num">within 500 km</th><th class="num">within ${num(D.summary.evid_km)} km</th><th class="num">Any destination</th><th>Predicted route takes it</th></tr></thead><tbody>${c.steps.map(s => { const took = c.G.some((x, i) => i && c.G[i - 1].c === s[0] && x.c === s[1]); return `<tr><td>${cn(s[0])} → ${cn(s[1])}</td>${[2, 3, 4, 5, 6].map(k => `<td class="num ${s[k] ? '' : 'bad'}">${num(s[k])}</td>`).join('')}<td class="${took ? 'good' : 'bad'}">${took ? 'yes' : 'no'}</td></tr>` }).join('')}</tbody></table></div>
+      <p class="note">Number of other traceroutes (any source, any network) that made the same city-to-city step, by how far their destination is from this one.</p></div>
+    <div class="sect"><h2>What actually happened: this pair's own traceroute</h2><p class="note" style="margin:0 0 6px">Held out. ${Math.round(100 * c.loc)}% of its hops are located.</p>${hopTable(c.own, c.rtt)}</div>`;
+  mapSetup(c);
+}
+
+/* ---------- map ---------- */
+let LAND = null, view = null, mapItems = [], mapRedraw = null;
+function land() { if (LAND || !D.land) return; const b = atob(D.land.bits), w = D.land.w, h = D.land.h; LAND = { w, h, at: (x, y) => (b.charCodeAt((y * w + x) >> 3) >> (7 - ((y * w + x) & 7))) & 1 } }
+function mapSetup(c) {
+  const cv = $('#map'), ctx = cv.getContext('2d'); land(); view = null;
+  const P = (lat, lon) => [cv.clientWidth / 2 + ((((lon - view.lon) + 540) % 360) - 180) * view.s, cv.clientHeight / 2 - (lat - view.lat) * view.s];
+  const others = c.cands.filter(x => !x.chosen).map(x => collapse(x.stops));
+  function fit(world) {
+    const CW = cv.clientWidth || 600, CH = cv.clientHeight || 400; if (world) { view = { lon: 0, lat: 15, s: CW / 360 }; return }
+    const pts = [[c.s.lat, c.s.lon], [c.d.lat, c.d.lon], ...c.G.map(r => [r.lat, r.lon]), ...c.R.map(r => [r.lat, r.lon]), ...c.fpath];
+    const lo0 = c.s.lon, dl = l => ((l - lo0 + 540) % 360) - 180, xs = pts.map(p => dl(p[1])), ys = pts.map(p => p[0]);
+    const w = Math.max(6, Math.max(...xs) - Math.min(...xs)) * 1.25, h = Math.max(4, Math.max(...ys) - Math.min(...ys)) * 1.25;
+    view = { lon: lo0 + (Math.max(...xs) + Math.min(...xs)) / 2, lat: (Math.max(...ys) + Math.min(...ys)) / 2, s: Math.max(CW / 360, Math.min(CW / w, CH / h)) };
+  }
+  function line(pts, col, wd, dash, W) { ctx.beginPath(); let prev = null; for (const q of pts) { const p = P(q[0], q[1]); if (!prev || Math.abs(p[0] - prev[0]) > W * 0.6) ctx.moveTo(p[0], p[1]); else ctx.lineTo(p[0], p[1]); prev = p } ctx.strokeStyle = col; ctx.lineWidth = wd; ctx.setLineDash(dash); ctx.stroke(); ctx.setLineDash([]) }
+  function draw() {
+    const dpr = devicePixelRatio || 1, W = cv.clientWidth, H = cv.clientHeight; if (!W) return; if (!view || !(view.s > 0)) fit(); cv.width = W * dpr; cv.height = H * dpr; ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const css = getComputedStyle(document.documentElement), v = n => css.getPropertyValue(n).trim();
+    ctx.fillStyle = v('--sea'); ctx.fillRect(0, 0, W, H); mapItems = [];
+    if (LAND) { ctx.fillStyle = v('--land'); const st = 360 / LAND.w, cell = Math.max(1, st * view.s + 0.6);
+      const y0 = Math.max(0, Math.floor((90 - (view.lat + H / 2 / view.s)) / st)), y1 = Math.min(LAND.h - 1, Math.ceil((90 - (view.lat - H / 2 / view.s)) / st));
+      const span = Math.min(LAND.w, Math.ceil(W / view.s / st) + 2), x0 = Math.floor((view.lon - W / 2 / view.s + 180) / st);
+      for (let y = y0; y <= y1; y++) for (let k = 0; k < span; k++) { const x = ((x0 + k) % LAND.w + LAND.w) % LAND.w; if (LAND.at(x, y)) { const p = P(90 - (y + 0.5) * st, -180 + (x + 0.5) * st); ctx.fillRect(p[0] - cell / 2, p[1] - cell / 2, cell, cell) } } }
+    if (c.fpath.length > 1) line(c.fpath, v('--accent'), 2.5, [], W);
+    for (const o of others) if (o.length > 1) line(o.map(r => [r.lat, r.lon]), v('--faint'), 1, [], W);
+    if (c.R.length > 1) line(c.R.map(r => [r.lat, r.lon]), v('--ok'), 1.8, [], W);
+    if (c.G.length > 1) line(c.G.map(r => [r.lat, r.lon]), v('--selection'), 1.6, [6, 4], W);
+    c.G.forEach((r, i) => { const p = P(r.lat, r.lon); ctx.beginPath(); ctx.arc(p[0], p[1], 8, 0, 7); ctx.fillStyle = v('--panel'); ctx.fill(); ctx.strokeStyle = v('--selection'); ctx.lineWidth = 2; ctx.stroke(); ctx.fillStyle = v('--selection'); ctx.font = '600 10px ' + v('--sans'); ctx.textAlign = 'center'; ctx.fillText(String(i + 1), p[0], p[1] + 3.5); ctx.textAlign = 'left'; mapItems.push({ p, t: `predicted, city ${i + 1}: ${CN(r.c)}\n${r.as.join(', ')}` + (r.how ? `\n${howShort(r.how)}` : '') }) });
+    c.R.forEach((r, i) => { const p = P(r.lat, r.lon); ctx.beginPath(); ctx.arc(p[0], p[1], 4, 0, 7); ctx.fillStyle = v('--ok'); ctx.fill(); ctx.strokeStyle = v('--panel'); ctx.lineWidth = 1.5; ctx.stroke(); mapItems.push({ p, t: `real path, city ${i + 1}: ${CN(r.c)}\n${r.as.join(', ')}` + (r.rtt != null ? `\nmeasured RTT here ${ms(r.rtt)} ms` : '') }) });
+    if (c.div) { const r = c.R.find(x => x.c === c.div.at); if (r) { const p = P(r.lat, r.lon); ctx.beginPath(); ctx.arc(p[0], p[1], 12, 0, 7); ctx.strokeStyle = v('--estimation'); ctx.lineWidth = 2; ctx.stroke() } }
+    for (const [h, lab] of [[c.s, 'from'], [c.d, 'to']]) { const p = P(h.lat, h.lon); ctx.fillStyle = v('--truth'); ctx.strokeStyle = v('--panel'); ctx.lineWidth = 1.5; ctx.fillRect(p[0] - 4.5, p[1] - 4.5, 9, 9); ctx.strokeRect(p[0] - 4.5, p[1] - 4.5, 9, 9); ctx.fillStyle = v('--fg'); ctx.font = '600 11px ' + v('--sans'); ctx.fillText(lab, p[0] + 8, p[1] - 7); mapItems.push({ p, t: `${lab}: ${h.name}\n${h.asn}` }) }
+    const kmpx = 111.2 / view.s, nice = [10, 20, 50, 100, 200, 500, 1000, 2000, 5000].find(x => x / kmpx > 60) || 5000; ctx.fillStyle = v('--muted'); ctx.fillRect(12, H - 16, nice / kmpx, 2); ctx.font = '11px ' + v('--sans'); ctx.fillText(num(nice) + ' km', 12, H - 21);
+  }
+  fit(); draw();
+  const zoom = (f, x, y) => { const W = cv.clientWidth, H = cv.clientHeight; x = x ?? W / 2; y = y ?? H / 2; const lon = view.lon + (x - W / 2) / view.s, lat = view.lat - (y - H / 2) / view.s; view.s = Math.max(W / 360, Math.min(4000, view.s * f)); view.lon = lon - (x - W / 2) / view.s; view.lat = lat + (y - H / 2) / view.s; draw() };
+  $('#zin').onclick = () => zoom(1.6); $('#zout').onclick = () => zoom(1 / 1.6); $('#zfit').onclick = () => { fit(); draw() }; $('#zworld').onclick = () => { fit(true); draw() };
+  cv.onwheel = e => { e.preventDefault(); const r = cv.getBoundingClientRect(); zoom(e.deltaY < 0 ? 1.25 : 0.8, e.clientX - r.left, e.clientY - r.top) };
+  let drag = null; cv.onpointerdown = e => { drag = [e.clientX, e.clientY]; cv.setPointerCapture(e.pointerId); cv.style.cursor = 'grabbing' }; cv.onpointerup = () => { drag = null; cv.style.cursor = 'grab' };
+  cv.onpointermove = e => { if (drag) { view.lon -= (e.clientX - drag[0]) / view.s; view.lat += (e.clientY - drag[1]) / view.s; view.lat = Math.max(-85, Math.min(85, view.lat)); drag = [e.clientX, e.clientY]; draw(); $('#tip').hidden = true; return }
+    const r = cv.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top; let best = null, bd = 144; for (const it of mapItems) { const d = (it.p[0] - x) ** 2 + (it.p[1] - y) ** 2; if (d < bd) { bd = d; best = it } } if (best) tip(e, best.t); else $('#tip').hidden = true };
+  cv.onpointerleave = () => $('#tip').hidden = true;
+  cv.onkeydown = e => { const k = e.key; if (k === '+' || k === '=') zoom(1.6); else if (k === '-') zoom(1 / 1.6); else if (k.startsWith('Arrow')) { const st = 60 / view.s; if (k === 'ArrowLeft') view.lon -= st; if (k === 'ArrowRight') view.lon += st; if (k === 'ArrowUp') view.lat += st; if (k === 'ArrowDown') view.lat -= st; draw(); e.preventDefault() } };
+  mapRedraw = draw;
+}
+addEventListener('resize', () => mapRedraw && $('#map') && mapRedraw());
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => mapRedraw && $('#map') && mapRedraw());
+
+$('#q').oninput = e => { S.q = e.target.value.toLowerCase(); table() };
+summary(); table();
+{ const first = D.cases.slice().sort((a, b) => b.adl - a.adl)[0]; if (first) { S.c = first.k; table(); detail() } }
+</script>
