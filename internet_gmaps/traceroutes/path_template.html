@@ -194,7 +194,7 @@ function table() {
 function hopTable(hops, endRtt) {
   return `<div class="scroll short"><table><thead><tr><th class="num">Hop</th><th>Address</th><th class="num">RTT ms</th><th>Network</th><th>Location</th><th>Located by</th></tr></thead><tbody>` + hops.map((h, i) => h === null
     ? `<tr class="unused"><td class="num">${i + 1}</td><td colspan="5">no reply</td></tr>`
-    : `<tr class="${h[5] ? '' : 'unused'}"><td class="num">${i + 1}</td><td class="mono">${esc(h[0])}</td><td class="num">${ms(h[1])}</td><td>${esc(h[2]) || '–'}</td><td>${esc(h[3]) || '–'}</td><td class="${h[4] === 'vm' ? 'src-vm' : 'src-db'}">${ { vm: 'our VM ping', db: 'location database', anchor: 'nearby anchor', '': '' }[h[4]] }${h[3] && !h[5] ? ' (not used: inconsistent)' : ''}</td></tr>`).join('')
+    : `<tr class="${h[5] ? '' : 'unused'}"><td class="num">${i + 1}</td><td class="mono">${esc(h[0])}</td><td class="num">${ms(h[1])}</td><td>${esc(h[2]) || '–'}</td><td>${esc(h[3]) || '–'}</td><td class="${h[4] === 'vm' ? 'src-vm' : 'src-db'}">${ { vm: 'our VM ping', db: 'RIPE IPmap', ipinfo: 'IPinfo', ix: 'exchange (PeeringDB)', anchor: 'nearby anchor', '': '' }[h[4]] }${h[3] && !h[5] ? ' (not used: inconsistent)' : ''}</td></tr>`).join('')
     + (endRtt == null ? '' : `<tr><td class="num">end</td><td>destination</td><td class="num">${ms(endRtt)}</td><td colspan="3"></td></tr>`) + `</tbody></table></div>`;
 }
 const chips = (seq, other, cls, key) => seq.map(x => `<span class="city ${other.has(x.c) ? 'hit' : cls}" title="${esc(CN(x.c))}${x.as.length ? '\n' + esc(x.as.join(', ')) : ''}">${cn(x.c)}${key && x[key] != null ? ` <span class="mono sub">${ms(x[key])}</span>` : ''}</span>`).join('<span class="sub">→</span>');

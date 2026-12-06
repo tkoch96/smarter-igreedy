@@ -169,6 +169,8 @@ def main():
     print('RIS prefixes %d, IPmap addresses %d' % (sum(len(v) for v in ris.values()), len(ipmap)), flush=True)
     st = collections.Counter()
     as_cache = {}
+    from as_map import AsMapper, fill_path
+    mapper = AsMapper(d, ris)                       # AS per address: exchanges, CAIDA prefix-to-AS, registries (as_map.py)
     out = gzip.open(d + '/paths.jsonl.gz.tmp', 'wt')
 
     def map_hop(ip, hr, slat, slon):
@@ -176,18 +178,14 @@ def main():
             priv = not ipaddress.ip_address(ip).is_global or ip.startswith('100.')
         except ValueError:
             priv = True
-        asn = None
-        if not priv:
-            if ip not in as_cache:
-                as_cache[ip] = lookup_as(ris, ip2int(ip))
-            asn = as_cache[ip]
+        asn, as_how, ix = mapper.lookup(ip)
         loc = None if priv else ipmap.get(ip)
         st['hops'] += 1; st['hops_public'] += not priv
         st['hops_as'] += asn is not None; st['hops_ipmap'] += loc is not None
         if loc is not None and hr < hav(slat, slon, loc[2], loc[3]) / 100.0 - SOL_SLACK_MS:
             loc = None; st['hops_loc_impossible'] += 1
         st['hops_loc'] += loc is not None
-        return {'ip': ip, 'rtt': round(hr, 2), 'as': asn, 'city': loc and loc[0], 'cc': loc and loc[1],
+        return {'ip': ip, 'rtt': round(hr, 2), 'as': asn, 'as_how': as_how, 'ix': ix, 'city': loc and loc[0], 'cc': loc and loc[1],
                 'lat': loc and loc[2], 'lon': loc and loc[3]}
     # Several traceroutes per pair (fetch_anchor_mesh.py --samples) when DATA_DIR/samples/ exists: per pair the one
     # with the LOWEST end-to-end RTT is kept, with its own hops (2026-12-05).  Otherwise the single 'latest' one.
@@ -236,6 +234,7 @@ def main():
             st['traces'] += 1
             if rtt is None:
                 st['traces_no_reply'] += 1; continue
+            st['as_filled_by_neighbours'] += fill_path(hops, sa.get('as_v4'))
             dlon_, dlat_ = da['geometry']['coordinates']
             st['hops_loc_kept'] += consistent_chain((slat, slon), (dlat_, dlon_), rtt, hops)
             st['hops_loc_in_replied'] += sum(1 for h in hops if h and h['lat'] is not None)
@@ -245,6 +244,7 @@ def main():
         if rtt is None:
             st['vm_traces_no_reply'] += 1; continue
         hops = [None if h is None else map_hop(h[0], h[1], slat, slon) for h in raw]
+        st['as_filled_by_neighbours'] += fill_path(hops, 16509)
         dlon_, dlat_ = anchors[dst]['geometry']['coordinates']
         consistent_chain((slat, slon), (dlat_, dlon_), rtt, hops)
         out.write(json.dumps({'src': src, 'dst': dst, 'rtt': round(rtt, 2), 'hops': hops}) + '\n')

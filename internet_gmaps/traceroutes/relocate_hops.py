@@ -24,6 +24,15 @@ import sys, os, json, gzip, glob, math, collections
 from map_hops import load_ipmap, consistent_chain, all_anchors
 NEAR_MS, SLACK_MS, MAX_VIOL = 2.0, 1.0, 0.05
 VM_NEAR_MS = 5.0
+# 2026-12-05: database candidates are tried in this order and the first that survives every check wins:
+#   'ix'      the exchange's metro (PeeringDB facilities) for an address on an exchange LAN
+#   'ipinfo'  IPinfo standard_location (DATA_DIR/ipinfo/*.mmdb), when present
+#   'ipmap'   RIPE IPmap
+# IPinfo goes before IPmap: on router addresses within 2 ms of one of our VMs it is within 40 km for 97% (IPmap 92%),
+# covers 100% of public addresses (IPmap 84%) and is physically impossible for 2.4% (IPmap 5.0%).
+# A VM closer than VM_SURE_MS still overrides everything; between VM_SURE_MS and VM_NEAR_MS (up to 500 km of slack)
+# a surviving database location is preferred and the VM's city is the fallback (the literature labels at 0.5-2 ms).
+VM_SURE_MS = 2.0
 
 
 def hav(lat1, lon1, lat2, lon2):
@@ -63,46 +72,73 @@ def main():
         print('hop addresses with direct VM pings: %d of %d' % (len(vm_obs), len(best)), flush=True)
     verdict, st = {}, collections.Counter()
     bad_city = collections.Counter(); tot_city = collections.Counter()
+    info_db = None
+    mm = sorted(glob.glob(D + '/ipinfo/*.mmdb'))
+    if mm:
+        import maxminddb
+        info_db = maxminddb.open_database(mm[-1])
+    from as_map import AsMapper
+    mapper = AsMapper(D)
+
+    def candidates(ip):
+        _, how, ix = mapper.lookup(ip)
+        if ix is not None and ix in mapper.ix_loc:
+            nm = mapper.ix[ix]; yield (nm[1] or nm[0], nm[2], mapper.ix_loc[ix][0], mapper.ix_loc[ix][1], 'ix')
+        if info_db is not None:
+            try:
+                v = info_db.get(ip)
+            except ValueError:
+                v = None
+            if v and v.get('lat'):
+                yield (v.get('city'), v.get('country'), float(v['lat']), float(v['lng']), 'ipinfo')
+        loc = ipmap.get(ip)
+        if loc is not None:
+            yield (loc[0], loc[1], loc[2], loc[3], 'ipmap')
+
+    def survives(c, obs, vo):
+        """A candidate location must be reachable in time from every VM that pinged it and from (nearly) every anchor."""
+        if vo and any(hav(vloc[vm][0], vloc[vm][1], c[2], c[3]) / 100.0 > rt + SLACK_MS for vm, rt in vo.items()):
+            return False
+        v = sum(1 for a, rt in obs.items() if hav(aloc[a][0], aloc[a][1], c[2], c[3]) / 100.0 > rt + SLACK_MS)
+        return v / len(obs) < MAX_VIOL and not (v and len(obs) < 5)
+
     for ip, obs in best.items():
         st['addresses'] += 1
-        loc = ipmap.get(ip); out = None
+        out = None
         vo = vm_obs.get(ip)
+        vm_near = None
         if vo:
             vm, rt = min(vo.items(), key=lambda kv: kv[1])
             if rt < VM_NEAR_MS:
-                out = ('vm:' + vm, None, vloc[vm][0], vloc[vm][1], 'vm'); st['placed_by_vm'] += 1
-                if loc is not None:
-                    st['in_ipmap'] += 1; tot_city[loc[0]] += 1
-                    far = hav(vloc[vm][0], vloc[vm][1], loc[2], loc[3]) / 100.0 > rt + SLACK_MS
-                    st['vm_placed_ipmap_agreed' if not far else 'vm_placed_ipmap_impossible'] += 1
-                    if far: bad_city[loc[0]] += 1
-        if out is None and loc is not None and vo and any(
-                hav(vloc[vm][0], vloc[vm][1], loc[2], loc[3]) / 100.0 > rt + SLACK_MS for vm, rt in vo.items()):
-            st['in_ipmap'] += 1; tot_city[loc[0]] += 1; st['ipmap_rejected'] += 1; st['ipmap_rejected_by_vm'] += 1; bad_city[loc[0]] += 1
-            loc = None
-        if out is None and loc is not None:
-            st['in_ipmap'] += 1; tot_city[loc[0]] += 1
-            v = sum(1 for a, rt in obs.items() if hav(aloc[a][0], aloc[a][1], loc[2], loc[3]) / 100.0 > rt + SLACK_MS)
-            if v / len(obs) < MAX_VIOL and not (v and len(obs) < 5):
-                out = (loc[0], loc[1], loc[2], loc[3], 'ipmap'); st['ipmap_kept'] += 1
-            else:
-                st['ipmap_rejected'] += 1; bad_city[loc[0]] += 1
+                vm_near = ('vm:' + vm, None, vloc[vm][0], vloc[vm][1], 'vm')
+                if rt < VM_SURE_MS:
+                    out = vm_near; st['placed_by_vm'] += 1
+        cands = list(candidates(ip))
+        for c in cands:
+            st['has_' + c[4]] += 1; tot_city[c[0]] += 1
+            ok = survives(c, obs, vo)
+            st[c[4] + ('_ok' if ok else '_rejected')] += 1
+            if not ok:
+                bad_city[c[0]] += 1
+            elif out is None:
+                out = c; st['placed_by_' + c[4]] += 1
+        if out is None and vm_near is not None:
+            out = vm_near; st['placed_by_vm'] += 1; st['placed_by_vm_2to5ms'] += 1
         if out is None:
             a, rt = min(obs.items(), key=lambda kv: kv[1])
             if rt <= NEAR_MS:
                 out = (anchors[a]['city'], anchors[a]['country'], aloc[a][0], aloc[a][1], 'rtt')
                 st['placed_by_rtt'] += 1
+        st['located'] += out is not None
         verdict[ip] = out
     print(dict(st))
     n = st['addresses']
-    if vm_obs:
-        print('placed in a VM city (under %g ms): %d (%.0f%%); for those IPmap agreed %d, was physically impossible %d; '
-              'other IPmap locations rejected by a VM ping: %d' % (VM_NEAR_MS, st['placed_by_vm'], 100 * st['placed_by_vm'] / st['addresses'],
-              st['vm_placed_ipmap_agreed'], st['vm_placed_ipmap_impossible'], st['ipmap_rejected_by_vm']))
-    print('of %d hop addresses: IPmap has %.0f%%; kept %.0f%%, rejected by anchor RTTs %.0f%%; placed by a nearby anchor instead %.0f%%; '
-          'located in total %.0f%%' % (n, 100 * st['in_ipmap'] / n, 100 * st['ipmap_kept'] / n, 100 * st['ipmap_rejected'] / n,
-                                       100 * st['placed_by_rtt'] / n, 100 * (st['ipmap_kept'] + st['placed_by_rtt'] + st['placed_by_vm']) / n))
-    print('IPmap cities with the most rejected addresses (rejected / total):',
+    print('of %d hop addresses: located %.0f%% (VM under %g ms %d, exchange %d, IPinfo %d, IPmap %d, VM %g-%g ms %d, nearby anchor %d)' % (
+        n, 100 * st['located'] / n, VM_SURE_MS, st['placed_by_vm'] - st['placed_by_vm_2to5ms'], st['placed_by_ix'], st['placed_by_ipinfo'],
+        st['placed_by_ipmap'], VM_SURE_MS, VM_NEAR_MS, st['placed_by_vm_2to5ms'], st['placed_by_rtt']))
+    print('candidates rejected by the checks: IPinfo %d of %d, IPmap %d of %d, exchange %d of %d' % (
+        st['ipinfo_rejected'], st['has_ipinfo'], st['ipmap_rejected'], st['has_ipmap'], st['ix_rejected'], st['has_ix']))
+    print('cities with the most rejected candidates (rejected / total):',
           ', '.join('%s %d/%d' % (c, k, tot_city[c]) for c, k in bad_city.most_common(12)))
     # pass 2: rewrite
     st2 = collections.Counter()

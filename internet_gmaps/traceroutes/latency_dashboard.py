@@ -257,7 +257,7 @@ def main():
         if h.get('loc_src') == 'vm':
             v = vmloc.get(h['ip'])
             lab = 'near VM %s' % lab.replace('vm:', '') + (' (%.1f ms)' % v[1] if v else '')
-        src = {'ipmap': 'db', 'vm': 'vm', 'rtt': 'anchor'}.get(h.get('loc_src'), '')
+        src = {'ipmap': 'db', 'vm': 'vm', 'rtt': 'anchor', 'ipinfo': 'ipinfo', 'ix': 'ix'}.get(h.get('loc_src'), '')
         return [h['ip'], round(h['rtt'], 1), as_label(h['as']) if h.get('as') else '', lab, src, 1 if h.get('keep') else 0]
     def hops_of(j):
         return [row(h) for h in raw[j]['hops']]

@@ -84,3 +84,27 @@ location), and those pairs are excluded.
 The tail of 3,986: with the real route known 58% fixed, 16% partly, 27% not. In the fixed group a good candidate
 existed for 45%. Not fixed (1,073): jump between hops in different cities 37%, spread out 28%, same city 17%,
 into the destination 16%, other direction faster 2%.
+
+## Update, 2026-12-05 (night): better AS and location data for hops
+
+`as_map.py` (AS per hop: PeeringDB exchange member interfaces and LANs, CAIDA prefix-to-AS, registry delegations,
+then a neighbour rule on the path) and `relocate_hops.py` (candidates per address: exchange metro, IPinfo, RIPE IPmap,
+each checked against every VM ping and anchor RTT; a VM labels a hop only under 2 ms, was 5 ms). Routers whose AS
+is still unknown are separate nodes per address. bdrmapIT was considered and deferred.
+
+- Hops with no AS: 13.1% -> 4.0% (200,000-traceroute sample); 3.7% of hops are a named member's interface at a
+  named exchange. Router addresses located: 87% -> 97%; hops located 89% -> 99%.
+- IPinfo vs IPmap on router addresses within 2 ms of one of our VMs: within 40 km 97% vs 92%; coverage of public
+  addresses 100% vs 84%; physically impossible given a VM ping 2.4% vs 5.0%.
+- The graph is finer: nodes 7,263 -> 15,808 (3,836 of unknown AS), places 1,674 -> 2,830.
+
+Held out, same 708,082 pairs before / after (model unchanged: the vote hierarchy):
+
+| | median | mean | within 10 ms | over by 100+ | under by 100+ |
+|---|---|---|---|---|---|
+| before | 5.42 ms | 10.9 ms | 69.8% | 1,334 | 3,993 |
+| after | 5.59 ms | 11.0 ms | 69.2% | 1,314 | 3,851 |
+
+Route known (all scored pairs): 4.5 ms / 75% / 252 over / 1,808 under  ->  4.6 ms / 75% / 227 / 1,545.
+Same city sequence 42% -> 39%: with more hops located a path has more cities to get right. So the data is more
+complete and more correct, the tails improve a little, and the typical guessed-route error is slightly worse.

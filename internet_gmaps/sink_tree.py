@@ -712,7 +712,7 @@ def load_anchor_mesh(data_dir, cache=True):
     relocate_hops.py output). A node is (place, AS); hops without a location or
     off the RTT-consistent chain are skipped. Floors come from the cache
     written by traceroutes/explain_paths.py."""
-    cpath = os.path.join(data_dir, 'sink_paths_v3.pkl')
+    cpath = os.path.join(data_dir, 'sink_paths_v4.pkl')
     if cache and os.path.exists(cpath):
         return pickle.load(open(cpath, 'rb'))
     alist = json.load(open(os.path.join(data_dir, 'anchors.json')))
@@ -732,7 +732,8 @@ def load_anchor_mesh(data_dir, cache=True):
     def node(pl, asn):
         key = (pl, asn)
         if key not in node_id:
-            node_id[key] = len(node_place); node_place.append(pl); node_as.append(as_id.setdefault(asn, len(as_id)))
+            node_id[key] = len(node_place); node_place.append(pl)
+            node_as.append(0 if str(asn).startswith('ip:') else as_id.setdefault(asn, len(as_id)))      # 0 = AS unknown
         return node_id[key]
     s_id, d_id = {}, {}
     src_probe, dst_probe, src_node, dst_node, dst_cc = [], [], [], [], []
@@ -750,7 +751,9 @@ def load_anchor_mesh(data_dir, cache=True):
             if h['lat'] is None or not h.get('keep'):
                 continue
             nl += 1
-            hops.append((place(h['lat'], h['lon']), h['as']))
+            # a router whose AS is unknown is its own node (keyed by address): one shared 'unknown' node per city let
+            # routes hop between unrelated carriers (Hong Kong -> Ulaanbaatar, 48 ms predicted for 378 ms; 2026-12-05)
+            hops.append((place(h['lat'], h['lon']), h['as'] if h['as'] is not None else 'ip:' + h['ip']))
         dp = place(d['geometry']['coordinates'][1], d['geometry']['coordinates'][0])
         seq = [node(sp, str(s['as_v4']))]
         for pl, asn in hops + [(dp, str(d['as_v4']))]:
