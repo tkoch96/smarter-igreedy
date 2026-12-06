@@ -372,3 +372,11 @@ Effect on held-out anchor-pair prediction with the model unchanged (712,324 pair
 5.47 ms, 69.5% within 10 ms, over / under by 100+ ms 1,495 / 4,003; with them 5.52 ms, 69.3%, 1,487 / 4,083. No gain
 yet: the route rules do not use them beyond the existing ladder. The network-specific rule
 ((network, city) -> (network, city) votes, falling back to (city, city)) is the next step.
+
+## run8, 2026-12-05: the router addresses run7 revealed
+
+Pings only, 3,078 addresses, 63 locations, about 7 minutes, 1,809 answered, all VMs terminated.
+`locate_routers.py run4 run5 run6 run8` -> run8/vm_locations.json; `relocate_hops.py --vm-pings` takes run4-run8:
+29,955 of 75,568 hop addresses (40%) are placed in a VM city. Held out with the model unchanged: without the VM
+paths 5.47 ms / 69.5% / 1,495 over / 4,003 under (identical: none of these addresses is on an anchor path); with them
+5.50 ms / 69.4% / 1,485 / 4,106.
