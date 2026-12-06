@@ -217,9 +217,12 @@ def main():
             m = (eu[E] == a) & (dnode[pth] == dnode[i])
         elif how.startswith('net'):
             m = (eu[E] == a) & (dplace[pth] == pd_)
-        elif how in ('nn', 'cn'):                       # votes toward the destination's (network, city); 'nn' also this network
-            m = (dst_as[pth] == dst_as[i]) & (P._pdist[pd_, dplace[pth]] <= 50.0) & (P._pdist[pa, eplace[E]] <= 50.0)
-            if how == 'nn':
+        elif how.split(':')[0] in ('pnn', 'nn', 'cn', 'nc'):    # votes; an area-widened step is '<rule>:<source km>:<destination km>'
+            q = how.split(':'); rs, rd = (float(q[1]), float(q[2])) if len(q) == 3 else (0.0, 0.0)
+            m = (P._pdist[pd_, dplace[pth]] <= max(rd, 50.0)) & (P._pdist[pa, eplace[E]] <= max(rs, 50.0))
+            if q[0] != 'nc':
+                m &= dst_as[pth] == dst_as[i]
+            if q[0] != 'cn':
                 m &= P.node_as[eu[E]] == P.node_as[a]
         else:
             _, rs, rd = how.split(':'); rs, rd = float(rs), float(rd)
