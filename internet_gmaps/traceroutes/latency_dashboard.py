@@ -217,6 +217,10 @@ def main():
             m = (eu[E] == a) & (dnode[pth] == dnode[i])
         elif how.startswith('net'):
             m = (eu[E] == a) & (dplace[pth] == pd_)
+        elif how in ('nn', 'cn'):                       # votes toward the destination's (network, city); 'nn' also this network
+            m = (dst_as[pth] == dst_as[i]) & (P._pdist[pd_, dplace[pth]] <= 50.0) & (P._pdist[pa, eplace[E]] <= 50.0)
+            if how == 'nn':
+                m &= P.node_as[eu[E]] == P.node_as[a]
         else:
             _, rs, rd = how.split(':'); rs, rd = float(rs), float(rd)
             m = ((eplace[E] == pa) if rs == 0 else (P._pdist[pa, eplace[E]] <= rs)) & ((dplace[pth] == pd_) if rd == 0 else (P._pdist[pd_, dplace[pth]] <= rd))

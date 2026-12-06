@@ -125,7 +125,7 @@ const ms = x => x == null || !isFinite(x) ? '–' : (Math.abs(x) < 10 ? x.toFixe
 const sgn = x => (x > 0 ? '+' : x < 0 ? '−' : '') + ms(Math.abs(x));
 const km = x => Math.round(x).toLocaleString('en-US');
 const CAT = { all: 'All', low: 'Model too low', high: 'Model too high', sample: 'Random sample' };
-const howShort = h => !h ? 'source' : h.startsWith('own') ? "this source's own traced path to a nearby destination" : h === 'tree' ? 'observed: this network, this destination' : h === 'prior' ? 'no knowledge: straight to the destination' : h === 'arrive' ? "in the destination's city" : h.startsWith('net') ? 'this network, toward this destination city' : (() => { const [, rs, rd] = h.split(':').map(Number); return (rs ? `places within ${rs.toLocaleString('en-US')} km of here` : 'this city') + ' → ' + (rd ? `within ${rd.toLocaleString('en-US')} km of the destination` : 'the destination city') })();
+const howShort = h => !h ? 'source' : h.startsWith('own') ? "this source's own traced path to a nearby destination" : h === 'tree' ? 'observed: this network, this destination' : h === 'prior' ? 'no knowledge: straight to the destination' : h === 'nn' ? "vote: this network in this city → the destination's network and city" : h === 'cn' ? "vote: any network in this city → the destination's network and city" : h === 'arrive' ? "in the destination's city" : h.startsWith('net') ? 'this network, toward this destination city' : (() => { const [, rs, rd] = h.split(':').map(Number); return (rs ? `places within ${rs.toLocaleString('en-US')} km of here` : 'this city') + ' → ' + (rd ? `within ${rd.toLocaleString('en-US')} km of the destination` : 'the destination city') })();
 const S = { cat: 'all', q: '', sort: 'abs', dir: -1, c: null };
 D.cases.forEach((c, k) => { c.k = k; c.err = c.pred - c.rtt; c.abs = Math.abs(c.err); c.ferr = c.fib - c.rtt; c.from = c.s.name; c.to = c.d.name; c.revv = c.rev == null ? -1 : c.rev });
 
@@ -189,6 +189,7 @@ function why(c, r, prev) {
   if (how === 'arrive') return `Already in the destination's city: handed over to the destination's network.`;
   if (how.startsWith('own')) return `<b>This source's own path to a nearby destination:</b> the same source was traced to ${ci.d ? esc(ci.d) : 'another destination'}${ci.dkm != null ? ` (${km(ci.dkm)} km from ${dest})` : ''}, and on that path ${a} handed traffic to ${b}. The model follows that path until it meets a network location already seen carrying traffic to ${dest}.`;
   if (how === 'tree') return `<b>Observed for this network and this destination:</b> on ${n} toward this same destination, ${a} handed traffic to ${b} next.`;
+  if (how === 'nn' || how === 'cn') return `<b>Vote, ${how === 'nn' ? 'this network' : 'any network'} in ${city(prev)} toward the destination's network in ${dest}:</b> on ${n}, traffic went to ${b} next.`;
   if (how.startsWith('net')) return `<b>Network-specific, same destination city:</b> no traceroute through ${a} goes to this exact destination, but on ${n} toward other hosts in ${dest}, ${a} went to ${b} next.`;
   const [, rs, rd] = how.split(':').map(Number);
   const from = rs === 0 ? `traffic leaving ${city(prev)}` : `traffic leaving places within ${rs.toLocaleString('en-US')} km of ${city(prev)}`;

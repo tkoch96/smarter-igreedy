@@ -46,6 +46,7 @@ import pickle
 
 import numpy as np
 from scipy.sparse import csr_matrix
+from scipy.sparse.csgraph import connected_components
 from scipy.sparse.linalg import lsqr
 
 SLACK = 1.3
@@ -113,6 +114,29 @@ LOC_LADDER = tuple(sorted(((rs, rd) for rs in (0, 50, 150, 500, 1500) for rd in 
 # direct fibre path (every cap made more 100 ms under-predictions than it removed over-predictions: long routes
 # are real about as often as not), and taking the cheapest stitched route (optimistic).
 STITCH_K = 5
+# NETWORK-SPECIFIC VOTES (Tom, 2026-12-05).  Location rules say where traffic leaving a city usually goes; which way it
+# actually goes depends on whose network it is in and whose network it is going to (one Paris host reaches three Dubai
+# hosts over three routes, 102 / 189 / 236 ms, by the destination's carrier).  So before the location ladder, at every
+# hop, ask the traceroutes (anchor mesh + cloud-VM ones), most specific first, each answered by a vote over every
+# matching step that leaves the city:
+#   'nn'   this network in this city  ->  the destination's network in the destination's city
+#   'cn'   any network in this city   ->  the destination's network in the destination's city
+#   'net'  this network at this place ->  any network in the destination's city (the older rule, NET_RADII)
+# then the (city, city) ladder.  A city is a set of places within ARRIVE_KM of each other.  All next hops seen are
+# kept with their counts (not only the commonest), so a vote still has an answer when the commonest is already
+# visited or leads away from the destination.  Order via SINK_RULES (comma separated; '' = the ladder alone).
+RULES = tuple(x for x in os.environ.get('SINK_RULES', 'nn,cn,net').split(',') if x)
+# At the source's own node (the first step) its own network's habit ('net') is asked before other networks' ('cn'):
+# a host leaves through its own provider.  SINK_RULES_FIRST overrides; unset SINK_RULES alone applies to every step.
+RULES_FIRST = tuple(x for x in os.environ['SINK_RULES_FIRST'].split(',') if x) if 'SINK_RULES_FIRST' in os.environ else (
+    None if 'SINK_RULES' in os.environ else ('nn', 'net', 'cn'))
+# Measured 2026-12-05, held out, 712,324 anchor pairs, VM paths in training (median / within 10 ms / over, under by 100+ ms):
+#   default route (middle of several candidates):  'net' only 5.50 / 69.4% / 1,485 / 4,106;  nn,net 5.49 / 69.5% / 1,437 / 4,086;
+#     nn,net,cn 5.49 / 69.5% / 1,360 / 4,091;  nn,cn,net 5.42 / 69.8% / 1,234 / 4,035;  this default 5.43 / 69.8% / 1,251 / 4,034.
+#   the walk alone (route='location'):  no network rule 7.31 / 60.6% / 3,225 / 5,931;  'net' only 7.07 / 61.6% / 3,220 / 5,580;
+#     nn,cn,net 7.65 / 59.2% / 2,391 / 6,343.
+# So the votes remove invented detours (over-predictions) and add missed ones: alone they make the walk worse, among
+# several candidates they help a little.  Not the step change hoped for.
 # One vote per distinct route: TRIED AND REJECTED 2026-12-05 (switch kept, off).  Stitched candidates are often the
 # same route several times over: Paris -> Dubai had the right route twice (104 and 112 ms, measured 102) and four
 # copies of one wrong route via Singapore (524 ms), built from the source's paths to four other Dubai hosts behind a
@@ -280,6 +304,19 @@ class SinkTreeModel:
         first = np.ones(len(k), dtype=bool); first[1:] = k[1:] != k[:-1]
         self.nk, self.nn1, self.nc1 = k[first], nxt[first].astype(np.int32), cnt[first].astype(np.int32)
         self._near = {}; self._loc_memo = {}; self._node_memo = {}
+        # network-specific vote tables (see RULES): every city-changing step, keyed by the destination's (network, city)
+        if getattr(P, '_city', None) is None:
+            P._n_city, P._city = connected_components(csr_matrix(self.pdist <= ARRIVE_KM), directed=False)
+        self.city = P._city; nC = self.n_city = int(P._n_city)
+        cu = self.city[pu]; cv = self.city[pv]; dn = P.dst_node[dh]
+        mc = cu != cv
+        self._ND = ND = int(self.n_as) * nC
+        dkey = P.node_as[dn].astype(np.int64) * nC + self.city[pd]
+        au = P.node_as[u].astype(np.int64)
+        self.T = {}
+        for name, key, mask in (('nn', (au * nC + cu) * ND + dkey, mc & (au > 0)), ('cn', cu.astype(np.int64) * ND + dkey, mc)):
+            uniq, cnt = np.unique(key[mask] * nn + v[mask], return_counts=True)
+            self.T[name] = (uniq // nn, (uniq % nn).astype(np.int32), cnt.astype(np.int32))
 
     def _within(self, p, r):
         if r == 0:
@@ -313,6 +350,30 @@ class SinkTreeModel:
         if memo:
             self._loc_memo[(pu, pd)] = out
         return out
+
+    def _vote_next(self, name, u, dn, seen_places):
+        """Next node by the vote table `name` for traffic at node u toward destination node dn -> node or None."""
+        P = self.P; place = P.node_place; nC = self.n_city; pu = int(place[u]); pd = int(place[dn])
+        dkey = int(P.node_as[dn]) * nC + int(self.city[pd])
+        if name == 'nn':
+            if P.node_as[u] == 0:
+                return None
+            key = (int(P.node_as[u]) * nC + int(self.city[pu])) * self._ND + dkey
+        else:
+            key = int(self.city[pu]) * self._ND + dkey
+        keys, nxt, cnt = self.T[name]
+        lo = np.searchsorted(keys, key); hi = np.searchsorted(keys, key, 'right')
+        if hi == lo:
+            return None
+        nx = nxt[lo:hi]; w = cnt[lo:hi]; pl = place[nx]; cy = self.city[pl]
+        keep = self.P.F[pl, pd] <= self.P.F[pu, pd] * (1.0 + PROGRESS_REL) + PROGRESS_SLACK_MS
+        keep &= ~np.isin(cy, self.city[list(seen_places)])
+        if not keep.any():
+            return None
+        nx, w, cy = nx[keep], w[keep], cy[keep]
+        best = int(np.argmax(np.bincount(cy, weights=w)))
+        cand = nx[cy == best]
+        return int(cand[np.argmax(w[cy == best])])
 
     def _node_next(self, u, pd, seen_places=()):
         """What THIS network at this place does with traffic for places near pd -> (node, 'net:<destination radius>')."""
@@ -357,10 +418,17 @@ class SinkTreeModel:
                 if nxt is None and near:
                     nxt, tag = dn, 'arrive'            # in the destination's city: hand over to its network
                 elif nxt is None:
-                    if nxt is None:
-                        nxt, tag = self._node_next(u, pd)       # this network, here, toward places like that
-                        if nxt is not None and int(place[nxt]) in seen_pl:
-                            nxt, tag = self._node_next(u, pd, frozenset(seen_pl))
+                    for rule in (RULES_FIRST if (RULES_FIRST is not None and len(seq) == 1) else RULES):
+                        if nxt is not None:
+                            break
+                        if rule == 'net':
+                            nxt, tag = self._node_next(u, pd)       # this network, here, toward places like that
+                            if nxt is not None and int(place[nxt]) in seen_pl:
+                                nxt, tag = self._node_next(u, pd, frozenset(seen_pl))
+                        else:
+                            nxt = self._vote_next(rule, u, dn, seen_pl); tag = rule
+                            if nxt is not None and nxt in seen:
+                                nxt = None
                     if nxt is None:
                         nxt, tag = self._loc_next(pu, pd)       # any network, here (then nearby), toward places like that
                         if nxt is not None and int(place[nxt]) in seen_pl:
