@@ -75,3 +75,31 @@ consistent with the network-specific vote rules added to the sink tree in
   these the anchors already show and which only M-Lab's client-facing paths
   reveal. That comparison is the obvious next step; adding days is ≈ $0.18
   each.
+
+## Per destination network (`as_rules.py`)
+
+`python as_rules.py DATA_DIR [--pairs PK:IN ...]` splits every country pair by
+the client's AS, with the same detour definition and the cached floor matrix
+(seconds, after `mine_rules.py`). Output: `results/hermes_2026-12-09_rules_as.csv`
+(3,309 (country pair, destination AS) groups with ≥ 5 traces).
+
+Of 164 country pairs with ≥ 2 such networks, the networks **disagree on
+whether the route detours** in 35, and detouring networks use **different hub
+cities** in 19. Example, PK → IN (95% detour at country level):
+
+| destination AS | traces | detour | via | AS at the hub | RTT ms | model ms |
+|---|---|---|---|---|---|---|
+| AS55836 | 56 | 86% | Singapore | AS64049 | 124 | 5 |
+| AS24560 | 47 | 100% | Singapore | AS9498 | 159 | 5 |
+| AS45609 | 36 | 97% | Singapore | AS4637 | 158 | 5 |
+| AS45271 | 13 | 100% | **Marseille** | AS3257 | **214** | 3 |
+
+Caveats specific to this split:
+- **The hub AS is often the M-Lab site's own upstream.** Each country pair is
+  seen from 1–3 M-Lab sites (every HK → TH trace crosses AS174), so part of a
+  per-network rule describes the source site. Separating source-side from
+  destination-side needs (source network, destination network) keys and more
+  source diversity (more sites, or the anchor mesh).
+- **Short hairpins fall under the 20 ms detour threshold.** PT → PT via Madrid
+  (AS3243: 22 ms measured vs 3 ms model) is not flagged; domestic rules need a
+  relative threshold.
