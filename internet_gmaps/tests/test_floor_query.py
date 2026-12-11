@@ -210,3 +210,29 @@ class TestFloorInvariants:
         for k in range(g.n_nodes):
             got = est.floor_ms(g.node_lat[k], g.node_lon[k])[0]
             assert got == pytest.approx(d[k], rel=1e-9, abs=1e-9)
+
+
+def test_expand_floor_list_of_fields_and_point_memo_are_exact():
+    """2026-11-27 speedups: _expand_floor may be handed a list of per-VP
+    fields (candidate nodes are gathered, nothing is stacked) and memoizes
+    the per-point KD-tree stage.  Both must return exactly what the stacked,
+    un-memoized lookup returns — including on repeat (memo-hit) queries and
+    for one-VP calls, the geolocation hot path."""
+    import floor_query as fq
+    graph = equator_chain(0, 60)
+    vp_lat, vp_lon = np.array([0.5, -1.0, 2.0]), np.array([3.0, 30.0, 58.5])
+    est = FloorEstimator(graph, vp_lat, vp_lon)
+    fields = np.asarray(est._fields)
+    rng = np.random.default_rng(3)
+    for _ in range(40):
+        lat, lon = float(rng.uniform(-3, 3)), float(rng.uniform(-2, 62))
+        args = (lat, lon, fq.DEFAULT_DIRECT_KM_MAX, fq.DEFAULT_LASTMILE_KM_MAX)
+        fq._KD_MEMOS.pop(graph, None)
+        ref = fq._expand_floor(graph, vp_lat, vp_lon, fields, *args)             # stacked, cold
+        hit = fq._expand_floor(graph, vp_lat, vp_lon, fields, *args)             # stacked, memo hit
+        lst = fq._expand_floor(graph, vp_lat, vp_lon, list(fields), *args)       # list of fields
+        one = np.array([fq._expand_floor(graph, vp_lat[i:i + 1], vp_lon[i:i + 1], [fields[i]], *args)[0]
+                        for i in range(3)])
+        for got in (hit, lst, one):
+            assert np.array_equal(ref, got, equal_nan=True)
+    assert len(fq._KD_MEMOS[graph]) > 0

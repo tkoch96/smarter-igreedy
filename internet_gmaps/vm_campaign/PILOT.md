@@ -300,3 +300,83 @@ Strict greedy + prior: best honest arm on the mean from 2 pings per target
 taking the lowest-RTT VM's location (825). The big world (946 x 3,000) was
 abandoned: no first checkpoint after an hour (the greedy bids over ~2,000
 candidate probes per target).
+
+**Correction, 2026-11-27.** Every table above this line was produced with
+`--no-fiber`: the "greedy" columns are `greedy_strict_geo` / `greedy_strict_sink`,
+stand-ins on straight-line or traceroute distance with no fiber model and no
+fiber snapping. They are not the project's method. Those arms have been removed;
+their replacements are `hetero_trust_geo` / `hetero_trust_sink` (exact copies of
+`hetero_trust` with the base latency model swapped) and must be run next to the
+reference arms (`--strategies reference`, fiber on, `--noise-model asymmetric`).
+
+## run4, 2026-11-27: every endpoint address, and stand-ins for the silent ones
+
+`remeasure.py --targets run4/targets.txt --out run4` (first live use of the one-command driver; 43 min wall,
+62 of 65 locations: UAE refuses launches, Honolulu Local Zone had no capacity, Bahrain's API endpoint timed out;
+Tel Aviv and Calgary are new). Targets: 90,546 = the 58,658 one-per-/24 targets + every anchor / probe /
+campaign-target address itself (44,019; 27,679 never pinged directly before) + one address per corpus /24 that
+never answered the sweep (11,049). Zero conntrack drops in every ping and traceroute stage.
+
+- 60,271 answered some VM (median lowest RTT 9.5 ms, 52% under 10 ms).
+- 30,275 answered no VM. Each was tracerouted from ALL VMs (`--trace-silent`, default on) and the last public
+  router that answered is recorded in `lasthop.json`: every one of them has such a router from some VM.
+- `build_prior.py run4`: a silent target gets stand-in readings only if its most common last-hop /24 is the
+  last hop from >= 5 VMs and >= 50% of the VMs that traced it: 20,217 accepted (67%). `ping_min_all.json`
+  then holds answered pings plus stand-ins; `standins.json` says which; `anycast_all.json` flags 1,907
+  targets no single location explains (1,883 of them stand-ins whose last-hop /24 is used in many places).
+- Check against 937 stand-ins with a known location: 6.6% have a reading faster than light allows to the
+  registered location, against 1.3% for addresses that answered themselves. So roughly one stand-in in
+  twenty is short of its destination: treat stand-in readings as approximate, not as hard limits.
+- In the under-20 ms world, probes with a VM prior go from 617 to 949 of 1,000 (273 by stand-in).
+
+## run5, 2026-11-27: every remaining corpus address (the router hops)
+
+One-per-/24 target selection had left 114,518 corpus addresses (traceroute hops) unpinged from the fleet; a
+carrier's /24 holds routers on several continents, so a neighbour says nothing (184.104.193.0/24: Osaka, Paris,
+Frankfurt, Virginia, California). run5 pinged all of them from 63 locations, pings only: 84,461 answered.
+With run4 every corpus address is now pinged individually from every VM. `locate_routers.py run4 run5` places
+each by its lowest-RTT VM (-> run5/vm_locations.json): of 143,160 hop addresses 108,912 answer; 36% are within
+2 ms of a VM, 50% within 5 ms, 66% within 10 ms. Against the hop-location database: of 36,556 addresses within
+2 ms of a VM that the database also locates, it is physically wrong for 1,988 (5%).
+
+Timing of run5 (30 min wall, ~8 min useful): boot + tool install ~2.5 min; ping 72-273 s on the VM (rate =
+conntrack allowance / 40); all results down by 467 s; then ~20 min idle on Bahrain's unreachable API endpoint
+(launch retries, then the terminate sweep). remeasure.py now skips unreachable regions up front, bounds every
+AWS call, and terminates all regions in parallel.
+
+## run6, 2026-12-05: router addresses new to the five-sample traceroutes
+
+`remeasure.py --targets run6/targets.txt --out run6 --trace-vms 0 --no-trace-silent`: 5,905 hop addresses that
+appeared when the anchor-mesh traceroutes were refetched (5 per pair) and had never been targeted. 63 of 65
+locations, 7 minutes wall, 5,188 answered, zero conntrack drops, all VMs terminated. `locate_routers.py run4 run5
+run6` -> run6/vm_locations.json; `traceroutes/relocate_hops.py --vm-pings` now takes run4, run5 and run6: hops
+placed in a VM city 37% -> 43% of addresses.
+
+## run7, 2026-12-05: traceroutes from every VM to every RIPE anchor
+
+Tom: the anchors are too small a set of sources for network-specific routing rules; trace from every VM to every
+destination of the anchor measurements. `remeasure.py --targets run7/targets.txt --out run7 --pings 5 --trace-vms 99
+--no-trace-silent` (targets = the 1,113 active anchors with an IPv4 address): 63 locations, 8.5 minutes, 1,036 anchors
+answered some VM, 65,050 traceroutes, 61,274 reached, zero conntrack drops, all VMs terminated.
+
+Into the latency model: `traceroutes/map_hops.py DATA --vm-traces ../vm_campaign/run7` appends them to paths.jsonl.gz
+with each VM as a source host of negative id (DATA/vm_sources.json); `eval_sink_tree.setup()` trains on them and never
+scores them (`SINK_NO_VM=1` leaves them out). 75,568 hop addresses in total now; 3,078 public ones from run7 have never
+been pinged from the fleet (run8/targets.txt is ready, NOT run).
+
+Amazon carries traffic a long way before handing it off: the first non-Amazon hop is at a median 39 ms from the VM
+(within 5 ms for 22% of paths), and more than half the end-to-end RTT is inside Amazon for 49% of paths. AWS has no
+routing-preference switch like Google's Standard Tier / Azure's Internet routing that we know of.
+
+Effect on held-out anchor-pair prediction with the model unchanged (712,324 pairs): without the VM paths median
+5.47 ms, 69.5% within 10 ms, over / under by 100+ ms 1,495 / 4,003; with them 5.52 ms, 69.3%, 1,487 / 4,083. No gain
+yet: the route rules do not use them beyond the existing ladder. The network-specific rule
+((network, city) -> (network, city) votes, falling back to (city, city)) is the next step.
+
+## run8, 2026-12-05: the router addresses run7 revealed
+
+Pings only, 3,078 addresses, 63 locations, about 7 minutes, 1,809 answered, all VMs terminated.
+`locate_routers.py run4 run5 run6 run8` -> run8/vm_locations.json; `relocate_hops.py --vm-pings` takes run4-run8:
+29,955 of 75,568 hop addresses (40%) are placed in a VM city. Held out with the model unchanged: without the VM
+paths 5.47 ms / 69.5% / 1,495 over / 4,003 under (identical: none of these addresses is on an anchor path); with them
+5.50 ms / 69.4% / 1,485 / 4,106.

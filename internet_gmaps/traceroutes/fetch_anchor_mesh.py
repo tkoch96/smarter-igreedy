@@ -7,7 +7,13 @@ reference tables used to map hops to networks and places:
   - RIS whois dump (prefix -> origin AS)
 Resumable: files already on disk are skipped.
 
-usage: python fetch_anchor_mesh.py OUT_DIR [--mesh MESH_NPZ | --db STATE_SQLITE] [--all-targets]
+--samples N (2026-12-05): ALSO fetch N traceroutes per pair, spread evenly over the last --span-h hours, into
+OUT_DIR/samples/<k>/ (one 15-minute window each; the mesh runs every 15 minutes, so a window holds one run per
+source).  One traceroute per pair is not a measurement: its three packets leave within a second or two, and a
+two-minute routing event at one anchor's upstream put 400-900 ms on a quarter of that anchor's pairs in the
+single-sample data.  map_hops.py keeps the fastest of the N.  IPv4 measurements only.
+
+usage: python fetch_anchor_mesh.py OUT_DIR [--mesh MESH_NPZ | --db STATE_SQLITE] [--all-targets] [--samples N --span-h H]
 """
 import sys, os, json, gzip, time, re, argparse
 from concurrent.futures import ThreadPoolExecutor
@@ -47,12 +53,57 @@ def cached_json(path, fn):
     return v
 
 
+def is_v4(path):
+    try:
+        with gzip.open(path, 'rt') as f:
+            return '"af":4' in f.read(4000).replace(' ', '')
+    except Exception:
+        return False
+
+
+def fetch_samples(a, todo, width=900):
+    wfn = a.out + '/samples/windows.json'
+    os.makedirs(a.out + '/samples', exist_ok=True)
+    if os.path.exists(wfn):
+        wins = json.load(open(wfn))
+    else:
+        t0 = int(time.time()) // width * width - width          # the last complete window
+        wins = [[t0 - int(k * a.span_h * 3600 / a.samples) // width * width, 0] for k in range(a.samples)]
+        wins = [[w, w + width - 1] for w, _ in wins]
+        json.dump(wins, open(wfn, 'w'))
+    v4 = [(msm, prb) for msm, prb in todo if is_v4('%s/latest/%d_%d.json.gz' % (a.out, prb, msm))]
+    jobs = [(k, msm, prb) for k in range(len(wins)) for msm, prb in v4]
+    for k in range(len(wins)):
+        os.makedirs('%s/samples/%d' % (a.out, k), exist_ok=True)
+    print('samples: %d IPv4 measurements x %d windows %s' % (len(v4), len(wins), wins), flush=True)
+
+    def one(j):
+        k, msm, prb = j
+        p = '%s/samples/%d/%d_%d.json.gz' % (a.out, k, prb, msm)
+        if os.path.exists(p):
+            return 0
+        b = get('%s/measurements/%d/results/?start=%d&stop=%d&format=json' % (API, msm, wins[k][0], wins[k][1]))
+        with gzip.open(p + '.tmp', 'wb') as f:
+            f.write(b)
+        os.replace(p + '.tmp', p)
+        return len(b)
+    t0 = time.time(); n = 0
+    with ThreadPoolExecutor(a.threads) as ex:
+        for i, nb in enumerate(ex.map(one, jobs)):
+            n += nb
+            if i % 100 == 0:
+                print('samples %d/%d  %.0f MB  %.0fs' % (i, len(jobs), n / 1e6, time.time() - t0), flush=True)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('out')
     ap.add_argument('--mesh', default=os.path.expanduser('~/exp_noise/mesh.npz'))
     ap.add_argument('--db', default=os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'mesh_campaign', 'data', 'state.sqlite'))
     ap.add_argument('--all-targets', action='store_true')
+    ap.add_argument('--samples', type=int, default=0)
+    ap.add_argument('--span-h', type=float, default=24.0)
+    ap.add_argument('--threads', type=int, default=8)
     a = ap.parse_args()
     os.makedirs(a.out + '/latest', exist_ok=True)
     anchors = cached_json(a.out + '/anchors.json', lambda: paged(API + '/anchors/?page_size=500'))
@@ -94,6 +145,9 @@ def main():
             n += nb
             if i % 50 == 0:
                 print('%d/%d  %.0f MB  %.0fs' % (i, len(todo), n / 1e6, time.time() - t0), flush=True)
+
+    if a.samples:
+        fetch_samples(a, todo)
 
     # reference tables
     p = a.out + '/riswhoisdump.IPv4.gz'

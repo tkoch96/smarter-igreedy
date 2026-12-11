@@ -152,3 +152,32 @@ def test_disc_holds_a_small_prior_reading_against_many_far_ones():
 	est = additive_map_location(rows, [(10.0, 60.0), vm], rtt_model=GeodesicRtt(slope=1.3),
 	                            noise_model='asymmetric', below_sigma_ms=5.0, hard_cap_slope=1.0)
 	assert get_distance(est, vm) <= 0.4 * 100 + 50
+
+
+def test_model_twins_differ_from_the_reference_arm_only_in_the_latency_model():
+	"""2026-11-27: base-model variants (straight-line, traceroute) must be
+	copies of the reference arm, never retyped constructor calls, and must
+	not exist when the reference arm is not built (fiber off)."""
+	from assess_geolocators import model_twins, MODEL_TWIN_BASE, REFERENCE_ARMS
+	from probabilistic_helpers import GeodesicRtt
+	assert MODEL_TWIN_BASE in REFERENCE_ARMS
+	fib = GeodesicRtt(slope=1.3)                      # stands in for the fiber model object
+	ref = Iterative_Greedy_Geolocator(name=MODEL_TWIN_BASE, region_mode=ADDITIVE, selection='phased',
+	                                  max_workers=1, rtt_model=fib, noise_model='asymmetric',
+	                                  below_sigma_ms=5.0, hard_cap_slope=1.0, prior_strength=25.0,
+	                                  rel_sigma=0.15, trust_rtt_ms=40.0)
+	alt = GeodesicRtt(slope=1.1)
+	twins = model_twins([Random_Geolocator(), ref], {'geo': alt})
+	try:
+		assert [t.name for t in twins] == [MODEL_TWIN_BASE + '_geo']
+		t = twins[0]
+		assert t.rtt_model is alt and ref.rtt_model is fib
+		same = {k for k in vars(ref) if k not in ('name', 'rtt_model')
+		        and isinstance(vars(ref)[k], (int, float, str, bool, tuple, type(None)))}
+		assert len(same) > 10
+		for k in same:
+			assert getattr(t, k) == getattr(ref, k), k
+		assert model_twins([Random_Geolocator()], {'geo': alt}) == []
+	finally:
+		for g in (ref, *twins):
+			g.cleanup()

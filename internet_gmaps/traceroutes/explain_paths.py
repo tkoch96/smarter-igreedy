@@ -23,7 +23,9 @@ SLACK = 1.3
 def main():
     ap = argparse.ArgumentParser(); ap.add_argument('data'); ap.add_argument('--examples', type=int, default=12)
     a = ap.parse_args(); a.data = os.path.abspath(a.data)
-    anchors = {x['probe']: x for x in json.load(open(a.data + '/anchors.json')) if x.get('geometry')}
+    sys.path.insert(0, HERE)
+    from map_hops import all_anchors
+    anchors = {x['probe']: x for x in all_anchors(a.data) if x.get('geometry')}
     pts, pid = [], {}
 
     def P(lat, lon):
@@ -66,12 +68,16 @@ def main():
     graph = FiberGraph(npz['node_lat'], npz['node_lon'], npz['edge_src'], npz['edge_dst'], npz['edge_rtt_ms'],
                        edge_feature=npz['edge_feature'] if 'edge_feature' in npz else None,
                        feature_names=tuple(npz['feature_names']) if 'feature_names' in npz else ())
-    cache = a.data + '/floor_%d.npy' % len(pts)
-    if os.path.exists(cache):
+    # The floor cache is named by place COUNT only; the sidecar pins the actual place list (order matters:
+    # indices come from first-seen order in paths.jsonl.gz), so a relabelled path set with the same count
+    # can never be served another set's floors.
+    cache = a.data + '/floor_%d.npy' % len(pts); side = a.data + '/floor_%d.places.npy' % len(pts)
+    P_now = np.array(pts, dtype=np.float64)
+    if os.path.exists(cache) and os.path.exists(side) and np.array_equal(np.load(side), P_now):
         F = np.load(cache)
     else:
         F = FloorEstimator(graph, lat, lon).floor_many_ms(lat, lon).astype(np.float32)
-        np.save(cache, F)
+        np.save(cache, F); np.save(side, P_now)
     F = np.minimum(F, F.T)
     rows = []
     for src, dst, rtt, way, names, ases, nh, nl in paths:
