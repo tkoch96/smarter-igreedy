@@ -27,7 +27,7 @@ Three kinds of evidence, all free:
 Labels come from IPinfo (standard_location mmdb), RIPE IPmap as the fallback.
 
 usage: python hop_audit.py DATA_DIR [--ipinfo MMDB] [--pdb PDB_DIR] [--show CC CC ...]
-  reads DATA_DIR/paths.jsonl.gz + anchors.json (map_hops.py), writes
+  reads DATA_DIR/paths.jsonl.gz + anchors.json [+ vm_sources.json] (map_hops.py), writes
   DATA_DIR/paths_audited.jsonl.gz, prints label-quality stats for IPinfo and IPmap;
   --show BR DE CL SA prints the per-hop audit of paths BR->DE and CL->SA.
 """
@@ -258,9 +258,9 @@ def main():
     ap.add_argument('--every', type=int, default=1, help='audit every Nth path (the file is grouped by destination)')
     a = ap.parse_args()
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-    from map_hops import load_ipmap
+    from map_hops import load_ipmap, all_anchors
     D = a.data
-    anchors = {x['probe']: x for x in json.load(open(D + '/anchors.json')) if x.get('geometry')}
+    anchors = {x['probe']: x for x in all_anchors(D) if x.get('geometry')}   # + cloud VMs (negative ids)
     ipmap = load_ipmap(sorted(glob.glob(D + '/geolocations_*.csv.bz2'))[-1])
     locs = {'ipinfo': HopLocator(a.ipinfo, None, a.pdb), 'ipmap': HopLocator(None, ipmap, None)}
     for k in ('fac', 'ix_ip', 'ix_pfx', 'ix_loc'):    # same PeeringDB facts for both label sources

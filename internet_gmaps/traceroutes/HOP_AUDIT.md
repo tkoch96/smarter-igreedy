@@ -9,7 +9,7 @@ latency model: a São Paulo→Frankfurt path whose hops are labelled São Paulo,
 Frankfurt, LA, London poisons any rule mined from it.
 
 ```bash
-# needs DATA_DIR/paths.jsonl.gz + anchors.json from map_hops.py
+# needs DATA_DIR/paths.jsonl.gz + anchors.json [+ vm_sources.json] from map_hops.py
 python hop_audit.py DATA_DIR [--every 58] [--show BR DE CL SA]
 # -> DATA_DIR/paths_audited.jsonl.gz + label-quality stats for IPinfo and IPmap
 ```
@@ -41,7 +41,7 @@ to the source. That is its only defensible lower bound: forward and reverse
 AS paths are identical for only 13 % of 4-AS-hop paths and under 4 % of longer
 ones (RevTr measurements). This differs from `map_hops.consistent_chain`, which
 measures between consecutive hops and so assumes the reply retraces the
-forward path.
+forward path (see the comparison with Tom's pipeline below).
 
 A violation does not say *which* label is wrong: an earlier bad label inflates
 `F_k` for every hop after it. So rather than walk the path and reject at the
@@ -77,6 +77,47 @@ For every hop that is unlabelled, rejected, or off-footprint:
 they never repeat the impossibility they replace. `near_rtt` is itself an RTT
 statement. `ixp` hints are always given (the address is on the exchange's LAN)
 with a `feasible` flag saying whether the exchange passes the bound.
+
+## How this fits with `relocate_hops.py` and `as_map.py` (Tom, through 2026-12-05)
+
+Tom's pipeline already places hops, and does it with stronger evidence than this
+module has. The two answer different questions:
+
+| | `relocate_hops.py` | `hop_audit.py` |
+|---|---|---|
+| unit | one **address**, across every path it appears on | one **path** |
+| candidates | exchange metro → IPinfo → IPmap, first survivor wins | IPinfo, else IPmap (plus IXP/facility hints) |
+| evidence | direct VM pings (a VM under 2 ms places the hop outright); every anchor that saw the address bounds it to `rtt × 100 km` — valid without any symmetry assumption | the path's own hop RTTs, forward length through the accepted hops + great-circle return |
+| within-path check | `map_hops.consistent_chain`: consecutive-hop differences, `gc(i, j) / 100 ≤ rtt_j − rtt_i` — **assumes the reply retraces the forward path**; VM-pinned hops bypass it (label-switched tunnels report far-end delay) | the asymmetry-safe bound, largest mutually consistent subset |
+| unlocated hops | anchor within 2 ms, else none | hints: `ixp`, `near_rtt`, `slash24`, `facility` |
+| AS per hop | `as_map.py`: PeeringDB members/LANs → CAIDA prefix2as → RIR → path neighbours | whatever `map_hops.py` wrote (now `as_map.py`'s) |
+
+So `hop_audit` is not a replacement for `relocate_hops`. What it adds:
+
+1. **An asymmetry-safe within-path check**, a candidate replacement for
+   `consistent_chain`. Consecutive-hop differences can reject correct labels
+   when the replies of the two hops return by different routes, and accept
+   wrong ones when they happen to fit.
+2. **Location hints for the hops `relocate_hops` leaves unplaced** (~3% of
+   addresses after `64fecce`), and for those it rejects.
+3. **The PeeringDB facility-footprint flag**, which neither `as_map` nor
+   `relocate_hops` uses yet. It is the starting point for the network-specific
+   routing rules (AS6939 between Minsk and Kyiv).
+
+Tunnels: inside a label-switched carrier every hop reports the far end's delay.
+That only makes hop RTTs larger, so it never makes `hop_audit` reject a correct
+label. It does hide labels placed at the near end of a long link (the
+"Singapore → Singapore, 150 ms" jumps in `TAIL_FINDINGS.md`): those are
+"too close" errors, which no lower bound can catch.
+
+Not yet wired together. The natural next step is to run `hop_audit` on
+`relocate_hops` output, auditing the locations it chose instead of re-labelling
+from IPinfo/IPmap, and to compare its within-path verdicts with
+`consistent_chain`'s on the held-out latency pairs.
+
+The results and examples below were produced on 2026-12-11 with the
+`map_hops.py` from before the merge (hop AS = RIS origin, single traceroute per
+pair), on IPinfo/IPmap labels, not on `relocate_hops` output.
 
 ## Results — RIPE Atlas anchor mesh, 2026-12-11
 
