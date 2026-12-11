@@ -12,7 +12,7 @@ def H(ttl, ip, rtt, lat=None, lon=None, place=None, cc=None):
 
 def row(hops, site='gru01', metro='Lisbon-PT', asn=3243, rtt=120.0, rid='a'):
     # M-Lab server in Sao Paulo (dst_*), client in Lisbon (src_*): the forward path is server -> client
-    return {'id': rid, 'dst_site': site, 'dst_lat': -23.55, 'dst_lon': -46.63, 'dst_city': 'Sao Paulo', 'dst_country': 'BR',
+    return {'id': rid, 'dst_site': site, 'dst_asn': 27678, 'src_asn_name': 'MEO', 'dst_lat': -23.55, 'dst_lon': -46.63, 'dst_city': 'Sao Paulo', 'dst_country': 'BR',
             'src_metro': metro, 'src_lat': 38.72, 'src_lon': -9.14, 'src_city': 'Lisbon', 'src_country': 'PT',
             'src_asn': asn, 'traceroute_rtt': rtt, 'hops': hops}
 
@@ -28,6 +28,8 @@ def test_server_is_source_client_is_destination():
     p = paths[0]
     assert p['src'] >= SITE_BASE and p['src'] < CLIENT_BASE and a[p['src']]['country'] == 'BR'
     assert p['dst'] >= CLIENT_BASE and a[p['dst']]['country'] == 'PT' and a[p['dst']]['as_v4'] == 3243
+    # HERMES names the client src_* and the server dst_*: the site's network is dst_asn, the client's src_asn
+    assert a[p['src']]['as_v4'] == 27678 and a[p['src']]['site'] == 'gru01' and a[p['dst']]['as_name'] == 'MEO'
 
 
 def test_keep_rejects_an_impossible_hermes_label():

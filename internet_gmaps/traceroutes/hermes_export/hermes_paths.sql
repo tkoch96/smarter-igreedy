@@ -1,9 +1,10 @@
 -- Fastest IPv4 forward traceroute per (M-Lab site, client metro, client AS) for one HERMES partition.
 -- Forward path = M-Lab server -> client; hops carry HERMES's own AS / geolocation / IXP enrichment.
+-- HERMES naming: src_* = the CLIENT (src_asn = client network), dst_* = the M-Lab SERVER (dst_asn = its network).
 WITH t AS (
   SELECT
-    id, dst_site, dst_lat, dst_lon, dst_city, dst_country,
-    src_metro, src_lat, src_lon, src_city, src_country, src_asn,
+    id, dst_site, dst_asn, dst_lat, dst_lon, dst_city, dst_country,
+    src_metro, src_lat, src_lon, src_city, src_country, src_asn, src_asn_name,
     traceroute_rtt,
     ARRAY(SELECT AS STRUCT h.ttl, h.addr, h.rtts, h.associated_asn, h.associated_ixp,
                             h.latitude, h.longitude, h.place, h.cc, h.geo_source, h.distance_rtt_check

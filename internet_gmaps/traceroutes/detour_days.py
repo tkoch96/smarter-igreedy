@@ -1,4 +1,4 @@
-"""Detours across several days of HERMES M-Lab traceroutes, per destination network, on one floor matrix.
+"""Detours across several days of HERMES M-Lab traceroutes, per (M-Lab server network, client network), on one floor matrix.
 
 mine_rules.py builds an all-pairs fiber-floor matrix over every place (54 min for one day). The
 detour test only ever needs floors FROM a source site or a hop place TO any place (sites and hops
@@ -58,7 +58,8 @@ def load_day(d):
         k = (round(t['geometry']['coordinates'][1], 3), round(t['geometry']['coordinates'][0], 3))
         if k != way[-1][0]:
             way.append((k, r['rtt'], None, t['city'], t['country']))
-        T.append(dict(site=s['as_v4'], src_cc=s['country'], dst_as=t['as_v4'], dst_cc=t['country'],
+        T.append(dict(site=s.get('site', s['as_v4']), server_as=s['as_v4'] if 'site' in s else None,
+                      src_cc=s['country'], dst_as=t['as_v4'], dst_name=t.get('as_name') or '', dst_cc=t['country'],
                       dst_city=t['city'], rtt=r['rtt'], way=way))
     return T
 
@@ -102,13 +103,19 @@ def main():
                 cols.setdefault(w[0], len(cols))
     for k in list(rows):
         cols.setdefault(k, len(cols))
-    print('days %s; traces %s; floor rectangle %d x %d' % (
-        list(days), [len(T) for T in days.values()], len(rows), len(cols)), flush=True)
-    fn = '%s/floor_rect_%dx%d.npy' % (a.out, len(rows), len(cols))
+    # index places in sorted order, so the same place set gives the same matrix whatever order the
+    # export returned rows in; name the cache by a hash of the place lists, so a matrix built for a
+    # different place set can never load (keying by shape alone silently misaligned it once)
+    rk, ck = sorted(rows), sorted(cols)
+    rows = {k: i for i, k in enumerate(rk)}; cols = {k: i for i, k in enumerate(ck)}
+    import hashlib
+    h = hashlib.sha1(json.dumps([rk, ck]).encode()).hexdigest()[:12]
+    print('days %s; traces %s; floor rectangle %d x %d (%s)' % (
+        list(days), [len(T) for T in days.values()], len(rows), len(cols), h), flush=True)
+    fn = '%s/floor_rect_%s.npy' % (a.out, h)
     if os.path.exists(fn):
         F = np.load(fn, mmap_mode='r')
     else:
-        rk = sorted(rows, key=rows.get); ck = sorted(cols, key=cols.get)
         F = floor_rect(rk, ck, a.jobs); np.save(fn, F)
     print('floors ready', flush=True)
 
@@ -119,6 +126,8 @@ def main():
     except OSError:
         pass
     G = collections.defaultdict(lambda: collections.defaultdict(list))     # key -> day -> [result]
+    hermes_names = {}
+    src_side = C()                                                          # detours whose hub router is the server's network
     for day, T in days.items():
         st = C()
         for t in T:
@@ -127,7 +136,11 @@ def main():
                 continue
             st['usable'] += 1; st['det'] += r['det']
             r.update(t=t)
-            G[(t['dst_as'], t['src_cc'], t['dst_cc'])][day].append(r)
+            hermes_names.setdefault(t['dst_as'], t['dst_name'])
+            if r['det'] and t['server_as'] is not None:
+                src_side['detours'] += 1; src_side['hub_in_server_as'] += r['hub'][2] == t['server_as']
+                src_side['hub_in_client_as'] += r['hub'][2] == t['dst_as']
+            G[(t['dst_as'], t['server_as'], t['src_cc'], t['dst_cc'])][day].append(r)
         print('%s: usable %d, detour %.1f%%' % (day, st['usable'], 100 * st['det'] / max(st['usable'], 1)), flush=True)
 
     # ---- stability: groups with >= min traces on every day
@@ -136,7 +149,11 @@ def main():
     full = {k: v for k, v in G.items() if all(len(v.get(d, [])) >= a.min_traces for d in dl)}
     share = {k: [np.mean([r['det'] for r in v[d]]) for d in dl] for k, v in full.items()}
     hub = {k: [C(short_city(r['hub'][3]) for r in v[d] if r['det']).most_common(1) for d in dl] for k, v in full.items()}
-    lines.append('groups (destination AS x source country x destination country) with >= %d traces on all %d days: %d'
+    if src_side['detours']:
+        lines.append('detour traces whose hub router is in the M-Lab server\'s network: %.1f%%; in the client\'s network: %.1f%% '
+                     '(of %d detour traces)' % (100 * src_side['hub_in_server_as'] / src_side['detours'],
+                                                 100 * src_side['hub_in_client_as'] / src_side['detours'], src_side['detours']))
+    lines.append('groups (client AS x M-Lab server AS x server country x client country) with >= %d traces on all %d days: %d'
                  % (a.min_traces, len(dl), len(full)))
     S = np.array(list(share.values()))
     if len(S):
@@ -158,7 +175,7 @@ def main():
 
     # ---- explorer payload: per destination network, its detours (source country -> hub), per-day shares
     nets = {}
-    for (asn, scc, dcc), v in G.items():
+    for (asn, sas, scc, dcc), v in G.items():
         allr = [r for d in dl for r in v.get(d, [])]
         if len(allr) < a.min_traces:
             continue
@@ -166,7 +183,7 @@ def main():
         hubs = collections.defaultdict(list)
         for r in det:
             hubs[(short_city(r['hub'][3]), r['hub'][4])].append(r)
-        n = nets.setdefault(asn, {'asn': asn, 'name': names.get(asn if isinstance(asn, int) else -1, ''),
+        n = nets.setdefault(asn, {'asn': asn, 'name': names.get(asn if isinstance(asn, int) else -1, '') or hermes_names.get(asn, ''),
                                   'countries': C(), 'traces': 0, 'routes': []})
         n['countries'][dcc] += len(allr); n['traces'] += len(allr)
         per_day = {d: [len(v.get(d, [])), sum(r['det'] for r in v.get(d, []))] for d in dl}
@@ -179,10 +196,11 @@ def main():
                     seq.append([short_city(w[3]), w[4], round(w[1], 1), w[0][0], w[0][1]])
             detours.append({'hub': city, 'hub_cc': cc, 'hub_lat': rs[0]['hub'][0][0], 'hub_lon': rs[0]['hub'][0][1],
                             'traces': len(rs), 'carrier': C(r['hub'][2] for r in rs).most_common(1)[0][0],
+                            'carrier_is_server': C(r['hub'][2] for r in rs).most_common(1)[0][0] == sas,
                             'extra_ms': round(float(np.median([r['extra'] for r in rs])), 1),
                             'per_day': {d: sum(1 for r in v.get(d, []) if r['det'] and short_city(r['hub'][3]) == city) for d in dl},
                             'example': seq})
-        n['routes'].append({'src_cc': scc, 'dst_cc': dcc, 'traces': len(allr), 'detour_share': round(len(det) / len(allr), 3),
+        n['routes'].append({'server_as': sas, 'src_cc': scc, 'dst_cc': dcc, 'traces': len(allr), 'detour_share': round(len(det) / len(allr), 3),
                             'per_day': per_day, 'med_rtt': round(float(np.median([r['t']['rtt'] for r in allr])), 1),
                             'med_model': round(float(np.median([r['model'] for r in allr])), 1),
                             'sites': sorted({r['t']['site'] for r in allr}), 'detours': detours})
@@ -195,6 +213,7 @@ def main():
         out.append(n)
     out.sort(key=lambda n: -n['traces'])
     carrier_names = {c: names.get(c, '') for n in out for c in n['carriers'] if isinstance(c, int)}
+    carrier_names.update({r['server_as']: names.get(r['server_as'], '') for n in out for r in n['routes'] if isinstance(r['server_as'], int)})
     json.dump({'days': dl, 'networks': out, 'carrier_names': carrier_names,
                'min_traces': a.min_traces}, open(a.out + '/detours_by_network.json', 'w'), separators=(',', ':'))
     print('explorer payload: %d networks, %.1f MB' % (len(out), os.path.getsize(a.out + '/detours_by_network.json') / 1e6))

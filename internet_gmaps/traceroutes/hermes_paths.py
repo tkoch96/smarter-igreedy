@@ -13,9 +13,11 @@ Convert:
 then  python mine_rules.py DATA_DIR  /  python hop_audit.py DATA_DIR  as for the anchor mesh.
 
 Mapping onto the anchor-mesh format:
-  src   an M-Lab site (probe id 1,000,000+), at its site coordinates; `as_v4` is the site name, so
-        mine_rules' ">= 2 source networks" means ">= 2 M-Lab sites"
-  dst   a (client metro, client AS) group (probe id 2,000,000+), at the client's geolocation
+  src   an M-Lab site (probe id 1,000,000+), at its site coordinates; `as_v4` is the site's network
+        (HERMES dst_asn; the site name when missing), `site` its name
+  dst   a (client metro, client AS) group (probe id 2,000,000+), at the client's geolocation;
+        `as_v4` = HERMES src_asn, `as_name` = HERMES src_asn_name
+        (HERMES names the client src_* and the M-Lab server dst_*; the traceroute runs server -> client)
         (metro-level IPinfo -- coarser than an anchor, which is why rules are mined per country pair)
   hops  ip, rtt, as, city, cc, lat, lon from HERMES; loc_src = geo_source; hermes_check = HERMES's own
         distance_rtt_check. `keep` = hop_audit's verdict on the HERMES label (asymmetry-safe RTT bound)
@@ -68,12 +70,13 @@ def convert(rows, loc):
     for r in rows:
         st['rows'] += 1
         s = sites.setdefault(r['dst_site'], {'probe': SITE_BASE + len(sites), 'city': r['dst_city'],
-                                             'country': r['dst_country'], 'as_v4': r['dst_site'],
+                                             'country': r['dst_country'], 'as_v4': r.get('dst_asn') or r['dst_site'],
+                                             'site': r['dst_site'],
                                              'geometry': {'type': 'Point', 'coordinates': [r['dst_lon'], r['dst_lat']]}})
         ck = (r['src_metro'], r['src_asn'])
         if ck not in clients:
             clients[ck] = {'probe': CLIENT_BASE + len(clients), 'city': r['src_city'], 'country': r['src_country'],
-                           'as_v4': r['src_asn'], 'metro': r['src_metro'],
+                           'as_v4': r['src_asn'], 'as_name': r.get('src_asn_name'), 'metro': r['src_metro'],
                            'geometry': {'type': 'Point', 'coordinates': [r['src_lon'], r['src_lat']]}}
         c = clients[ck]
         hops = to_hops(r['hops'])
