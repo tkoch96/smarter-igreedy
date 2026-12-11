@@ -1,0 +1,77 @@
+traceroutes 113818, places 35760
+usable traces 93666; with a detour 6641 (7%)
+model shortfall, median: detour traces 52 ms, others 3 ms; detour traces hold 55% of all shortfall above 30 ms
+
+== 1. country pairs with >=6 traces from >=2 source networks: 365; of those, >=60% of traces detour through the SAME third country: 16
+from  to    traces  nets via   share  hub cities                              rtt    model
+IN    PK       112     6 SG      75%  Singapore-Central Singapore-SG          172        4
+PK    IN       346     3 SG      84%  Singapore-Central Singapore-SG          160        4
+CO    CR        50     2 US     100%  Miami-Florida-US/Jacksonville-Flor       97       23
+CO    VE       160     2 US      86%  Miami-Florida-US/Jacksonville-Flor       81       18
+PK    KG        12     2 RU      75%  Moscow-Moskva-RU/Yuzhno Sakhalinsk      225       25
+JP    GB        24     2 US      71%  New York-New York-US/San Jose-Cali      227      139
+HK    TW         8     2 US      75%  Los Angeles-California-US               271       11
+MX    GT        35     2 US     100%  Jackson-Mississippi-US/Miami-Flori       73       14
+HK    TH       259     2 SG      82%  Singapore-Central Singapore-SG           59       22
+CO    PA        15     2 US      73%  Miami-Florida-US/Jacksonville-Flor       85       15
+HK    MM        20     2 SG      90%  Singapore-Central Singapore-SG           68       26
+JP    NL         9     2 US      67%  San Jose-California-US/Seattle-Was      233      134
+JP    MN        17     2 HK      82%  Hong Kong-Kowloon City-HK               102       52
+BR    TT         6     2 US     100%  Miami-Florida-US/Newark-New Jersey      159       16
+CO    NI         9     2 US     100%  Miami-Florida-US                         85       27
+AU    NL         9     2 US      78%  New York-New York-US/Evanston-Illi      265      250
+
+hub countries across the strong rules: [('US', 10), ('SG', 4), ('RU', 1), ('HK', 1)]
+
+== 2. region pairs: share of traces that detour, and where through
+N America      -> N America        28088 traces, detour   4%, via a third region   0%  | top hubs: Dallas-Texas-US 190, Los Angeles-California-US 132, Chicago-Illinois-US 83, Jackson-Mississippi-US 66
+Asia           -> Asia             22614 traces, detour   9%, via a third region   1% (Europe) | top hubs: Singapore-Central Singapore-SG 916, Mumbai-Maharashtra-IN 352, Chennai-Tamil Nadu-IN 213, Jakarta-Jakarta Raya-ID 135
+Europe         -> Europe           21014 traces, detour   3%, via a third region   0% (Russia/C Asia) | top hubs: Budapest-Budapest-HU 180, Frankfurt-Hessen-DE 175, Vienna-Wien-AT 51, Stockholm-Stockholm-SE 48
+Latin America  -> Latin America     9483 traces, detour  11%, via a third region   6% (N America) | top hubs: Miami-Florida-US 470, Buenos Aires-Ciudad de Buenos Aires-AR 150, São Paulo-São Paulo-BR 112, Panama City-Panama-PA 61
+Europe         -> N America         3836 traces, detour   0%, via a third region   0%  | top hubs: Aurora-Colorado-US 6, Houston-Texas-US 2, Greeley-Colorado-US 2, Miami-Florida-US 1
+Africa         -> Africa            3004 traces, detour  13%, via a third region   3% (Europe) | top hubs: Johannesburg-Gauteng-ZA 236, London-Westminster-GB 49, Durban-KwaZulu-Natal-ZA 37, Paris-Paris-FR 24
+Oceania        -> Oceania           1251 traces, detour   1%, via a third region   0%  | top hubs: Sydney-New South Wales-AU 10
+Middle East    -> Middle East        908 traces, detour  47%, via a third region  43% (Europe) | top hubs: Marseille-Bouches-du-Rhône-FR 142, Milan-Milano-IT 76, Istanbul-Istanbul-TR 69, Sofia-Grad Sofiya-BG 63
+Europe         -> Africa             733 traces, detour  21%, via a third region   0%  | top hubs: Budapest-Budapest-HU 48, Marseille-Bouches-du-Rhône-FR 24, London-Westminster-GB 23, Frankfurt-Hessen-DE 12
+Asia           -> N America          537 traces, detour   5%, via a third region   1% (Europe) | top hubs: Los Angeles-California-US 9, San Jose-California-US 5, London-Westminster-GB 4, Chicago-Illinois-US 3
+N America      -> Europe             337 traces, detour   1%, via a third region   0%  | top hubs: Miami-Florida-US 4
+Oceania        -> N America          337 traces, detour   1%, via a third region   1% (Asia) | top hubs: Singapore-Central Singapore-SG 2, Johor Bahru-Johor-MY 1, Spokane-Washington-US 1
+
+domestic pairs whose path leaves the country (>=5 traces):
+  PT: 180 of 338 traces go abroad, mostly via ES; median rtt 21 ms vs model 2
+  CO: 268 of 518 traces go abroad, mostly via US; median rtt 79 ms vs model 4
+  ME: 3 of 6 traces go abroad, mostly via HR; median rtt 11 ms vs model 1
+  BE: 225 of 469 traces go abroad, mostly via NL; median rtt 7 ms vs model 0
+  CA: 816 of 2223 traces go abroad, mostly via US; median rtt 19 ms vs model 2
+  MX: 330 of 972 traces go abroad, mostly via US; median rtt 43 ms vs model 6
+  PE: 76 of 314 traces go abroad, mostly via AR; median rtt 112 ms vs model 6
+
+== 3. predicting the detour hub city of a trace from other traces sharing a key (6641 detour traces)
+  source country + destination country     correct  60%  (covers  98% of traces)
+  source NETWORK + destination country     correct  67%  (covers  97% of traces)
+  source country + destination NETWORK     correct  79%  (covers  72% of traces)
+  source network only                      correct  58%  (covers 100% of traces)
+  destination network only                 correct  65%  (covers  78% of traces)
+  source anchor + destination country      correct  67%  (covers  97% of traces)
+  source country + destination anchor      correct  76%  (covers  18% of traces)
+  paths from 0/2010 places
+  paths from 300/2010 places
+  paths from 600/2010 places
+  paths from 900/2010 places
+  paths from 1200/2010 places
+  paths from 1500/2010 places
+  paths from 1800/2010 places
+
+== 4. cables on the model's shortest paths.  bad = pairs with a detour and >30 ms shortfall (5417); good = well-predicted pairs (5289); observed = distinct city-to-city steps seen in traceroutes whose RTT fits the floor (18150)
+cables in graph 604; on some model path here 239; never on a path corroborated by an observed step: 27
+
+model leans on these in BAD pairs, traffic never corroborates them (observed steps <= 2):
+cable                                                   bad   good   obs  typical country pairs
+
+most over-represented in BAD vs GOOD pairs (bad >= 200):
+TG:2africa                                              284      9    24  x28  MG>KE:201 MG>TZ:39 MG>UG:17 IL>EG:9
+ITU                                                    3011   4871 10014  x1  MG>KE:201 HK>TH:191 GR>TR:181 IL>TR:169
+
+real	54m11.573s
+user	51m32.607s
+sys	2m38.380s

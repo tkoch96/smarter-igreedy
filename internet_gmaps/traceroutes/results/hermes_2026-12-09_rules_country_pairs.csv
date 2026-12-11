@@ -1,0 +1,112 @@
+src_cc,dst_cc,traces,src_networks,dst_networks,hub_cc,share,hub_cities,med_rtt,med_model,med_shortfall
+CO,CR,50,2,18,US,1.0,Miami-Florida-US/Jacksonville-Florida-US,96.67,22.88,73.9
+CO,NI,9,2,7,US,1.0,Miami-Florida-US,85.45,27.1,58.35
+BR,TT,6,2,3,US,1.0,Miami-Florida-US/Newark-New Jersey-US,159.2,16.33,144.21
+MX,GT,35,2,19,US,1.0,Jackson-Mississippi-US/Miami-Florida-US,72.75,14.0,58.71
+HK,MM,20,2,14,SG,0.9,Singapore-Central Singapore-SG,67.62,26.31,46.28
+CO,VE,160,2,67,US,0.86,Miami-Florida-US/Jacksonville-Florida-US,80.83,17.77,62.51
+PK,IN,346,3,77,SG,0.84,Singapore-Central Singapore-SG,160.07,3.61,156.33
+JP,MN,17,2,9,HK,0.82,Hong Kong-Kowloon City-HK,102.13,52.25,50.97
+HK,TH,259,2,27,SG,0.82,Singapore-Central Singapore-SG,58.64,22.41,36.67
+AU,NL,9,2,7,US,0.78,New York-New York-US/Evanston-Illinois-US,264.97,249.92,15.37
+IN,PK,112,6,57,SG,0.75,Singapore-Central Singapore-SG,171.62,3.66,167.36
+HK,TW,8,2,3,US,0.75,Los Angeles-California-US,270.86,11.32,260.16
+PK,KG,12,2,8,RU,0.75,Moscow-Moskva-RU/Yuzhno Sakhalinsk-Sakhalin-RU,224.56,24.88,200.91
+CO,PA,15,2,8,US,0.73,Miami-Florida-US/Jacksonville-Florida-US,85.45,14.87,70.58
+JP,GB,24,2,14,US,0.71,New York-New York-US/San Jose-California-US,226.66,139.34,86.96
+JP,NL,9,2,6,US,0.67,San Jose-California-US/Seattle-Washington-US,232.91,134.23,99.29
+NZ,FJ,12,2,4,AU,0.58,Sydney-New South Wales-AU,77.34,32.42,40.79
+HK,CN,90,2,21,US,0.57,Los Angeles-California-US,299.44,9.64,279.81
+PT,NG,22,3,14,GB,0.55,London-Westminster-GB/Cardiff-Cardiff-GB,118.71,86.48,32.23
+BR,VE,13,2,8,US,0.54,Miami-Florida-US/Jacksonville-Florida-US,158.54,12.04,144.29
+HK,LA,6,2,3,SG,0.5,Singapore-Central Singapore-SG,74.38,18.7,55.61
+ES,AU,6,2,4,US,0.5,Dallas-Texas-US/Los Angeles-California-US,303.19,266.36,39.18
+BG,RU,48,2,30,SE,0.5,Stockholm-Stockholm-SE,82.73,19.72,62.29
+BG,GR,45,2,11,DE,0.47,Frankfurt-Hessen-DE/Stralsund-Mecklenburg-Vorpommern-DE,49.7,3.5,45.84
+BR,BO,26,6,6,PE,0.46,Lima-Lima-PE/Callao-Callao-PE,132.64,21.49,104.33
+GB,AU,9,3,6,US,0.44,San Jose-California-US/Salt Lake City-Utah-US,280.33,248.26,32.07
+BG,EG,9,2,4,FR,0.44,Marseille-Bouches-du-Rhône-FR,57.99,23.21,34.78
+CO,CO,518,2,134,US,0.42,Miami-Florida-US/Atlanta-Georgia-US,56.8,3.04,53.49
+PE,EC,14,2,8,AR,0.36,Buenos Aires-Ciudad de Buenos Aires-AR,95.73,12.3,83.02
+IT,AL,7,2,7,DE,0.29,Frankfurt-Hessen-DE/Munich-Bayern-DE,38.81,4.5,34.31
+PK,TJ,18,2,9,DE,0.28,Frankfurt-Hessen-DE,142.66,13.08,128.67
+CO,EC,84,2,35,US,0.27,Miami-Florida-US/Jacksonville-Florida-US,66.46,11.17,54.97
+BG,MD,31,2,11,DE,0.26,Frankfurt-Hessen-DE/Munich-Bayern-DE,38.23,8.5,29.2
+TW,CN,59,3,21,US,0.25,Los Angeles-California-US,51.43,11.25,39.3
+BG,UA,147,2,78,DE,0.25,Frankfurt-Hessen-DE/Berlin-Berlin-DE,45.33,13.52,33.09
+PT,MR,8,3,2,FR,0.25,Paris-Paris-FR,51.45,45.99,20.88
+MX,MX,972,3,238,US,0.25,Dallas-Texas-US/McAllen-Texas-US,11.45,2.93,4.65
+CO,BR,26,2,18,US,0.23,Miami-Florida-US/New York-New York-US,136.28,44.52,86.87
+IN,LK,33,2,9,SG,0.21,Singapore-Central Singapore-SG,61.12,10.94,49.46
+HK,PH,38,2,9,US,0.21,Los Angeles-California-US,17.42,15.96,1.37
+IT,LY,11,2,8,GB,0.18,London-Westminster-GB,42.35,15.44,26.88
+IN,DE,6,4,4,SG,0.17,Singapore-Central Singapore-SG,149.86,113.59,36.87
+PE,BR,6,2,5,US,0.17,Miami-Florida-US,77.66,70.75,10.6
+PT,GH,12,3,7,GB,0.17,London-Westminster-GB,82.23,81.2,6.15
+JP,CA,51,2,17,US,0.16,San Jose-California-US/Chicago-Illinois-US,143.37,117.84,13.8
+ZA,MG,7,2,4,KE,0.14,Nairobi-Nairobi-KE,81.88,31.33,50.55
+PK,AF,63,2,17,UZ,0.14,Tashkent-Tashkent-UZ,147.09,6.51,133.32
+BG,TR,312,2,41,AT,0.13,Vienna-Wien-AT,30.6,7.62,21.47
+PE,PE,314,2,107,AR,0.13,Buenos Aires-Ciudad de Buenos Aires-AR,1.23,1.59,0.81
+FI,LT,8,2,5,DE,0.12,Frankfurt-Hessen-DE,26.17,8.13,18.02
+TW,PH,34,3,9,SG,0.12,Singapore-Central Singapore-SG,39.81,28.81,9.63
+FI,RU,202,2,137,DE,0.11,Frankfurt-Hessen-DE,30.36,12.98,16.53
+US,JP,9,6,3,GB,0.11,London-Westminster-GB,145.48,141.0,4.48
+PE,BO,28,2,9,AR,0.11,Buenos Aires-Ciudad de Buenos Aires-AR,28.66,18.12,9.16
+BR,PY,10,3,6,AR,0.1,Buenos Aires-Ciudad de Buenos Aires-AR,29.85,10.43,19.03
+HK,SG,10,2,8,GB,0.1,Reading-Oxfordshire-GB,31.55,35.37,-3.82
+PK,KZ,70,3,19,RU,0.1,Moscow-Moskva-RU/Chelyabinsk-Chelyabinsk-RU,207.63,37.25,171.34
+JP,AU,11,2,10,SG,0.09,Singapore-Central Singapore-SG,114.8,120.0,2.51
+IT,TN,93,2,13,DE,0.09,Frankfurt-Hessen-DE,20.35,11.06,10.35
+IN,NP,203,3,45,SG,0.08,Singapore-Central Singapore-SG,57.98,10.41,47.21
+US,ZA,12,5,7,SG,0.08,Singapore-Central Singapore-SG,242.36,233.35,11.48
+BG,XK,12,2,6,IT,0.08,Novara-Novara-IT,22.24,2.25,20.01
+BG,AL,43,2,18,DE,0.07,Frankfurt-Hessen-DE/Munich-Bayern-DE,15.35,4.33,11.61
+PK,UZ,30,3,13,RU,0.07,Yuzhno Sakhalinsk-Sakhalin-RU,135.81,17.39,118.99
+ES,DZ,91,4,5,IT,0.07,Palermo-Palermo-IT,21.05,9.53,9.63
+US,IN,31,10,9,SG,0.06,Singapore-Central Singapore-SG,238.32,219.68,23.83
+IN,US,16,8,10,SG,0.06,Singapore-Central Singapore-SG,243.88,203.23,38.05
+PH,PH,825,2,283,SG,0.06,Singapore-Central Singapore-SG,4.53,0.89,2.84
+BG,RO,133,2,32,DE,0.06,Frankfurt-Hessen-DE,19.8,4.55,14.71
+FI,KZ,17,2,9,DE,0.06,Frankfurt-Hessen-DE,76.49,31.17,40.09
+ID,ID,3540,5,1367,SG,0.04,Singapore-Central Singapore-SG,18.0,2.72,12.97
+HK,VN,102,2,12,SG,0.04,Singapore-Central Singapore-SG,26.79,12.99,12.64
+HK,HK,159,2,111,US,0.04,Los Angeles-California-US/Portland-Oregon-US,1.03,0.35,0.68
+BR,AR,58,5,26,US,0.03,Miami-Florida-US,42.64,11.67,27.44
+FR,ES,59,3,15,DE,0.03,Frankfurt-Hessen-DE,14.56,4.41,6.61
+SE,NO,123,4,19,NL,0.03,Amsterdam-Noord-Holland-NL,13.58,7.74,6.35
+IT,HR,33,6,9,DE,0.03,Frankfurt-Hessen-DE,34.64,5.24,29.19
+CA,CA,2223,12,421,US,0.03,Chicago-Illinois-US/New York-New York-US,5.14,1.07,2.7
+BG,BG,242,2,103,AT,0.03,Vienna-Wien-AT,4.77,1.6,2.52
+PK,PK,759,3,140,SG,0.03,Singapore-Central Singapore-SG,27.6,2.5,23.43
+TW,JP,43,3,22,HK,0.02,Hong Kong-Kowloon City-HK,51.69,9.24,41.88
+SG,VN,48,2,9,HK,0.02,Hong Kong-Kowloon City-HK,31.66,18.22,11.95
+CL,CL,283,3,89,BR,0.02,São Paulo-São Paulo-BR/Goiânia-Goiás-BR,1.94,0.9,1.27
+IN,BD,1036,5,494,SG,0.02,Singapore-Central Singapore-SG,32.58,19.09,13.11
+CL,AR,406,3,148,BR,0.02,São Paulo-São Paulo-BR/Santa Vitória do Palmar-Rio Grande do Sul-BR,26.09,10.1,17.59
+CZ,PL,121,3,49,SE,0.02,Göteborg-Västra Götaland-SE,19.42,3.07,15.42
+PT,MA,124,3,8,FR,0.02,Marseille-Bouches-du-Rhône-FR/Paris-Paris-FR,25.22,9.87,12.96
+SE,SE,374,4,72,GB,0.01,London-Westminster-GB,3.46,1.24,1.0
+GB,CA,76,4,23,US,0.01,San Jose-California-US,93.77,86.24,11.67
+NZ,NZ,276,2,95,AU,0.01,Sydney-New South Wales-AU,3.2,1.26,2.56
+SG,MY,189,3,60,US,0.01,San Jose-California-US,6.76,4.21,2.7
+IT,CH,210,8,50,GB,0.01,London-Westminster-GB,7.05,2.52,4.47
+JP,US,440,4,125,GB,0.01,London-Westminster-GB,152.02,142.33,4.47
+BR,BR,6965,33,2226,US,0.01,Newark-New Jersey-US/New York-New York-US,4.12,1.76,2.16
+AU,US,297,3,108,SG,0.01,Singapore-Central Singapore-SG,187.14,232.71,-39.88
+CZ,AT,455,3,133,GB,0.01,London-Westminster-GB,8.28,3.39,4.74
+CZ,DE,354,3,69,SE,0.01,Stockholm-Stockholm-SE,12.82,2.72,10.15
+SG,TH,563,3,81,HK,0.01,Hong Kong-Kowloon City-HK,26.12,19.53,7.09
+FI,FI,194,2,97,SE,0.01,Göteborg-Västra Götaland-SE,3.47,1.31,2.66
+ES,ES,871,4,248,GB,0.0,London-Westminster-GB,3.8,2.86,1.21
+FR,FR,909,5,223,DE,0.0,Frankfurt-Hessen-DE,1.84,1.19,0.89
+PT,ES,294,3,42,GB,0.0,London-Westminster-GB,9.86,5.26,5.48
+PT,PT,338,3,41,DE,0.0,Osnabrück-Niedersachsen-DE,15.97,2.21,13.84
+NL,NL,717,3,198,SE,0.0,Stockholm-Stockholm-SE,3.86,0.53,2.97
+CZ,CZ,754,3,211,GB,0.0,London-Westminster-GB,3.49,1.34,1.57
+DE,DE,1936,6,392,SE,0.0,Stockholm-Stockholm-SE/Stockholm,2.97,1.77,1.26
+IT,IT,2658,9,408,DE,0.0,Frankfurt-Hessen-DE,4.29,1.91,2.14
+ES,US,465,4,125,SE,0.0,Stockholm-Stockholm-SE,123.85,112.08,9.42
+ZA,ZA,1521,3,369,ZW,0.0,Harare-Harare-ZW,1.87,1.0,0.64
+IN,IN,9981,14,1697,SG,0.0,Singapore-Central Singapore-SG,9.9,2.76,5.37
+GB,GB,2304,4,409,SG,0.0,Singapore-Central Singapore-SG,1.11,1.19,0.24
