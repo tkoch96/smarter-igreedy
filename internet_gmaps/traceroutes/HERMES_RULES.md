@@ -57,7 +57,7 @@ Africa → Africa 13% (Johannesburg, then London/Paris).
 country (79% correct, 72% coverage) beats the country pair (60%, 98% coverage):
 the detour is largely a property of the destination network's upstreams,
 consistent with the network-specific vote rules added to the sink tree in
-.
+`211b1c1`.
 
 ## Read with care
 
