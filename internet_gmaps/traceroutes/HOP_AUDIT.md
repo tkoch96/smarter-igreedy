@@ -293,7 +293,7 @@ verdict. 261 such flags on AS174 alone in the sample.
   rules like "AS6939 entering at Minsk reaches Kyiv over the only fiber it
   has", which belong in the fiber model (`internet_gmaps/`) rather than here.
 - **M-Lab public traceroutes for rule discovery.** M-Lab's traceroutes from
-  NDT tests are already mapped (LMS); mining detour rules such as "São Paulo →
+  NDT tests are already mapped hop by hop by HERMES (AS, IXP, location); mining detour rules such as "São Paulo →
   Europe goes via Miami" from them is a much larger corpus than the anchor
   mesh. BigQuery cost to estimate first.
 - **Reverse traceroute.** M-Lab's RevTr measures the actual return path, which
