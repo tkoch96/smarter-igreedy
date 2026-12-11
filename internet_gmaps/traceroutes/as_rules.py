@@ -61,7 +61,7 @@ def detours(T, F):
         hub, extra, hub_as = None, 0.0, None
         for p, _, asn in way[1:-1]:
             e = float(F[a, p] + F[p, b] - direct)
-            if e > extra:
+            if np.isfinite(e) and e > extra:      # a place with no floor from the source is not a hub
                 hub, extra, hub_as = p, e, asn
         det = hub is not None and SLACK * extra > 20 and extra > 0.3 * direct
         rows.append(dict(src=src, dst=dst, rtt=rtt, model=SLACK * direct, det=det,
