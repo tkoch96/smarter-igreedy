@@ -12,6 +12,7 @@
 # traceroutes); see internet_gmaps/traceroutes/TAIL_FINDINGS.md and internet_gmaps/vm_campaign/PILOT.md.
 # The held-out predictions are cached as latency_heldout_<n>_{ensemble,legacy,location}.pkl: delete them after a
 # change to the model (internet_gmaps/sink_tree.py) or to the data, or the pages show the old predictions.
+# Python packages: numpy scipy geopy reverse_geocoder maxminddb global_land_mask (pip install them into the venv PY uses).
 # Timing on a laptop: build ~25 min the first time (three route guessers), ~3 min with the cache; rebuild-data ~15 min.
 set -e
 cd "$(dirname "$0")/.."
