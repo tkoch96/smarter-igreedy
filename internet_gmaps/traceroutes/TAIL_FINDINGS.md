@@ -108,3 +108,31 @@ Held out, same 708,082 pairs before / after (model unchanged: the vote hierarchy
 Route known (all scored pairs): 4.5 ms / 75% / 252 over / 1,808 under  ->  4.6 ms / 75% / 227 / 1,545.
 Same city sequence 42% -> 39%: with more hops located a path has more cities to get right. So the data is more
 complete and more correct, the tails improve a little, and the typical guessed-route error is slightly worse.
+
+## Where this stands and what to do next (2026-12-23)
+
+Current numbers (erc-cpu rebuild 2026-12-12, matches the laptop): 711,734 held-out pairs; absolute error mean 11.1,
+p25 2.3, median 5.6, p75 12.2, p95 40.5 ms; signed median -0.3 ms, p5 -29.1, p95 +22.1 ms; 69% within 10 ms;
+1,330 over by 100+, 3,927 under by 100+.
+
+Stories of misses that are not multi-route (a single source reaching one destination by two paths), each a rule gap:
+
+1. **Makkah -> Rotterdam**: the destination network's global backbone decides where traffic leaves; no level asks
+   "this AS -> destination AS, any city". Candidate rule: a `n->A` level keyed on destination AS only.
+2. **Colombo -> Taipei**: one (AS, city) node covers two sites with different upstreams, and the source's own traced
+   path was outvoted. Candidate: trust the source's own path (stitched) ahead of the vote when it reaches the
+   destination region.
+3. **Seoul -> Guam**: the `cn` vote routed NTT through a small edge network, and the prediction came out below the
+   fiber floor. Candidates: an AS-relationship constraint (a tier-1 does not transit a stub) and clamp every
+   prediction at the fiber floor.
+
+Data bugs seen, not fixed: private (RFC 1918) hop addresses inherit locations from other anchors; database default
+locations (e.g. Solna for some IPinfo/IPmap entries) pass the light-speed checks.
+
+Decisions still open with Tom: keep the new AS/location data as the baseline (slightly worse median, better tails)
+or revert; data bugs first or rule fixes first; whether to try the previous-hop rule before the exact tree pointer.
+Not doing for now: bdrmapIT (deferred by Tom in favour of better data sets).
+
+How to test a change: on erc-cpu, edit `sink_tree.py`, run `tools/paths_dash.sh fresh` (about 25 min; clears every
+cached prediction), compare the header numbers on `latency.html` / `paths.html` with the line above, and record the
+result next to the constant you changed and here.
