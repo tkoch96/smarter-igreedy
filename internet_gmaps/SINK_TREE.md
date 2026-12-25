@@ -2,7 +2,38 @@
 
 Code: `sink_tree.py` (model), `tests/test_sink_tree.py` (5 synthetic tests),
 `traceroutes/eval_sink_tree.py` (held-out evaluation; `--fewshot` for the
-few-measurements-per-source curve). Status as of 2026-11-24. Nothing committed.
+few-measurements-per-source curve). The sections below "Current state" are the
+2026-11-24 snapshot, kept for the history.
+
+## Current state (2026-12-23)
+
+- **Where to run**: all data (traceroutes, VM runs, caches) lives on erc-cpu in
+  `~/tom/smarter-igreedy`, Python `~/tom/venv/bin/python`. The laptop checkout
+  is code only. Dashboards: `tools/paths_dash.sh` (build / fresh / rebuild-data /
+  serve), served from tmux `paths_dash` on erc-cpu, port 8091
+  (`ssh -L 8091:127.0.0.1:8091 erc-cpu`, then `localhost:8091/paths.html`).
+- **Data**: fastest of 5 RIPE traceroutes per anchor pair over 24 h
+  (`traceroutes/fetch_anchor_mesh.py --samples 5`) plus run7 VM traceroutes as
+  training-only paths. Hop AS from `traceroutes/as_map.py` (PeeringDB exchanges,
+  CAIDA prefix-to-AS, registries, neighbour rule); hop location from
+  `traceroutes/relocate_hops.py` (VM under 2 ms, else exchange metro / IPinfo /
+  IPmap that survive every VM ping and anchor RTT). Unknown-AS routers are
+  separate nodes per address.
+- **Route guess** (default, route='ensemble'): candidates from the walk
+  (`walk_loc`) plus routes stitched from the source's own traced paths; the
+  lower-median candidate wins. At each hop the walk asks a hierarchy of vote
+  questions, most specific first, and widens the area (150 km, 300 km, same
+  country) inside each level before dropping to the next: tree pointer ->
+  `pnn` (previous hop + AS + city -> destination AS+city) -> `nn` -> `cn` ->
+  `nc` -> the city-to-city distance ladder (`LOC_LADDER`, finest first). The
+  constants and every variant tried, with held-out numbers, are commented at
+  `RULES`, `AREA_LADDER`, `LOC_LADDER`, `STITCH_K`, `DEDUP_ROUTES` in
+  `sink_tree.py`.
+- **Numbers** (held out, 5 folds, 711,734 anchor pairs): absolute error mean
+  11.1 / median 5.6 / p75 12.2 / p95 40.5 ms; 69% within 10 ms; 1,330 pairs
+  over by 100+ ms, 3,927 under by 100+. History and the tail analysis:
+  `traceroutes/TAIL_FINDINGS.md`.
+- **Open problems and next steps**: end of `traceroutes/TAIL_FINDINGS.md`.
 
 ## Idea
 
@@ -67,7 +98,7 @@ Things learned along the way:
 Model
 - [ ] The constant per path is +29 ms with a global stretch of -0.06: the fit prefers "1.24 x floor + 29 ms" to "1.3 x floor". Work out what that constant is (end hosts? every path's first and last node?) before trusting the nodal numbers in absolute terms; node delays are currently relative to it.
 - [ ] Edge part averages ~0 on inefficient paths while nodal carries 14 ms: check the split on real cases (the hidden-leg examples) and whether the edge terms are shrunk too hard.
-- [ ] Keep unlocated hops (about 30%) as AS-only nodes, so pointers are deterministic and hidden legs keep an identity.
+- [x] (done 2026-12-05, as per-address nodes) Keep unlocated hops (about 30%) as AS-only nodes, so pointers are deterministic and hidden legs keep an identity.
 - [ ] Pointers are "most frequent"; make them a belief with the fiber path as prior mass, pooled across levels, overturned when later traces contradict.
 - [ ] Destination sharing for a destination node never traced.
 - [ ] Reverse paths (parked by decision). Transit-policy floors as the prior.

@@ -70,6 +70,33 @@ external callers `sys.path.append(<repo>/internet_gmaps)`).
   built graph / reverse_geocoder). Run
   `~/Documents/venv312/bin/python -m pytest tests/` from this dir.
 
+## Latency model and path prediction (traceroutes)
+
+Learns routes and per-node delays from traceroutes to predict RTT for pairs
+never measured. Status, numbers and how routes are guessed: `SINK_TREE.md`
+("Current state"); evaluation history and open next steps:
+`traceroutes/TAIL_FINDINGS.md`; cloud-VM pings and traceroutes:
+`vm_campaign/PILOT.md`.
+
+- `sink_tree.py` — the model; `traceroutes/eval_sink_tree.py` — held-out
+  evaluation (5 folds of anchor pairs).
+- `traceroutes/fetch_anchor_mesh.py` → `map_hops.py` (uses `as_map.py`) →
+  `relocate_hops.py` → `explain_paths.py`: raw RIPE traceroutes to
+  `data/paths.jsonl.gz` with AS and location per hop.
+- `traceroutes/latency_dashboard.py`, `path_dashboard.py` (+ `*_template.html`),
+  `tail_report.py`: the latency inspector, path inspector and tail report.
+- `../tools/paths_dash.sh build | fresh | rebuild-data | serve`: one command
+  for all of the above (header lists packages and timings).
+
+**Data is not on the laptop.** Everything git-ignored (traceroute data, VM
+runs 1-8, `data/cache/` policy fields, `mesh_campaign/data/`, `../cache/`)
+lives on erc-cpu in `~/tom/smarter-igreedy` (moved 2026-12-19; laptop copies
+that differed are in `~/tom/laptop_versions/`). Run there with
+`~/tom/venv/bin/python`. Loqman's own checkout on erc-cpu (`~/smarter-igreedy`)
+is his: do not touch it. His related work is on branches `hop-audit`
+(`HOP_AUDIT.md`: flags mislabelled hops) and `hermes-paths`
+(`HERMES_RULES.md`: routing rules mined from M-Lab traceroutes).
+
 Ground-truth validation mesh lives in the parent project:
 `../cache/cached_target_data.pkl` (see `../CLAUDE.md` for loading
 conventions).

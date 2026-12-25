@@ -71,7 +71,12 @@ def fetch_samples(a, todo, width=900):
         wins = [[t0 - int(k * a.span_h * 3600 / a.samples) // width * width, 0] for k in range(a.samples)]
         wins = [[w, w + width - 1] for w, _ in wins]
         json.dump(wins, open(wfn, 'w'))
-    v4 = [(msm, prb) for msm, prb in todo if is_v4('%s/latest/%d_%d.json.gz' % (a.out, prb, msm))]
+    lst = a.out + '/samples/measurements.txt'           # the IPv4 measurements sampled (one 'probe measurement' per line)
+    if os.path.exists(lst):
+        v4 = [(int(m), int(p)) for p, m in (l.split() for l in open(lst) if l.strip())]
+    else:
+        v4 = [(msm, prb) for msm, prb in todo if is_v4('%s/latest/%d_%d.json.gz' % (a.out, prb, msm))]
+        open(lst, 'w').write(''.join('%d %d\n' % (prb, msm) for msm, prb in v4))
     jobs = [(k, msm, prb) for k in range(len(wins)) for msm, prb in v4]
     for k in range(len(wins)):
         os.makedirs('%s/samples/%d' % (a.out, k), exist_ok=True)
@@ -104,6 +109,7 @@ def main():
     ap.add_argument('--samples', type=int, default=0)
     ap.add_argument('--span-h', type=float, default=24.0)
     ap.add_argument('--threads', type=int, default=8)
+    ap.add_argument('--no-latest', action='store_true', help='skip the latest/ download (with --samples and samples/measurements.txt)')
     a = ap.parse_args()
     os.makedirs(a.out + '/latest', exist_ok=True)
     anchors = cached_json(a.out + '/anchors.json', lambda: paged(API + '/anchors/?page_size=500'))
@@ -140,11 +146,15 @@ def main():
         os.replace(p + '.tmp', p)
         return len(b)
     t0 = time.time(); n = 0
+    if a.no_latest:
+        todo_latest = []
+    else:
+        todo_latest = todo
     with ThreadPoolExecutor(6) as ex:
-        for i, nb in enumerate(ex.map(one, todo)):
+        for i, nb in enumerate(ex.map(one, todo_latest)):
             n += nb
             if i % 50 == 0:
-                print('%d/%d  %.0f MB  %.0fs' % (i, len(todo), n / 1e6, time.time() - t0), flush=True)
+                print('%d/%d  %.0f MB  %.0fs' % (i, len(todo_latest), n / 1e6, time.time() - t0), flush=True)
 
     if a.samples:
         fetch_samples(a, todo)
