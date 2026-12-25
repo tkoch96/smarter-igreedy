@@ -122,3 +122,25 @@ def test_new_source_at_a_known_place_uses_place_pointers():
     m = SinkTreeModel(min_count=QUIET).fit(P, np.flatnonzero(P.src != 2))
     seq, how = m.walk(2, 0)
     assert seq[0] == 2 and seq[-1] == D0 and seq[1] in (H1, H2, H3, H4) and how[0] == 'place'
+
+
+def test_route_only_paths_set_routes_but_not_delays():
+    P = world()
+    idx = np.flatnonzero(P.dst != 0)
+    extra = np.flatnonzero(P.dst == 0)
+    base = SinkTreeModel(min_count=QUIET).fit(P, idx)
+    m = SinkTreeModel(min_count=QUIET).fit(P, idx, route_idx=extra)
+    assert np.array_equal(m.w, base.w)
+    assert np.array_equal(m.node_delay, base.node_delay)
+    assert base.walk(H1, 0)[0] != [H1, G, D0]
+    assert m.walk(H1, 0) == ([H1, G, D0], ['tree', 'tree'])
+
+
+def test_no_route_only_paths_changes_nothing():
+    P = world()
+    idx = np.flatnonzero(P.src != 7)
+    a = SinkTreeModel(min_count=QUIET).fit(P, idx)
+    for empty in (None, np.array([], dtype=np.int64)):
+        b = SinkTreeModel(min_count=QUIET).fit(P, idx, route_idx=empty)
+        ra, rb = (m.predict_pairs([7, 7], [0, 1]) for m in (a, b))
+        assert np.array_equal(ra[0], rb[0]) and np.array_equal(ra[2][0], rb[2][0])

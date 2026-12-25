@@ -260,7 +260,9 @@ class SinkTreeModel:
         return a, a + (1 if lv in ('stretch', 'base') else len(self.cols[lv]))
 
     # ------------------------------------------------------------------- fit
-    def fit(self, P, idx=None, clip=(-40.0, 250.0), iter_lim=300):
+    def fit(self, P, idx=None, clip=(-40.0, 250.0), iter_lim=300, route_idx=None):
+        """idx: training paths. route_idx: extra paths that inform only where traffic goes (pointers, trees,
+        vote tables, stitching), never the delay fit -- for corpora whose RTTs mean something else."""
         idx = np.arange(len(P)) if idx is None else np.asarray(idx)
         self.P = P
         self.n_nodes = len(P.node_place); self.n_as = int(P.node_as.max()) + 1; self.n_cc = int(P.dst_cc.max()) + 1
@@ -276,6 +278,9 @@ class SinkTreeModel:
         self.w = lsqr(X @ D, y / self.noise, damp=1.0, iter_lim=iter_lim)[0] * scale * self.noise
         a, b = self._span('node')
         self.node_delay = np.zeros(self.n_nodes); self.node_delay[self.cols['node']] = self.w[a:b]
+        if route_idx is not None and len(route_idx):    # from here on only routes are learned
+            idx = np.concatenate([idx, np.asarray(route_idx, dtype=np.int64)])
+            nodes, off = P.take(idx)
         path, u, v = edges_of(nodes, off)
         self._pointers(u, v, P.dst[idx][path])
         self._trees(u, v)
