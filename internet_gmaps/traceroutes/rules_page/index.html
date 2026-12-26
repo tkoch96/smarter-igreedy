@@ -1,0 +1,258 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<title>M-Lab detour rules</title>
+<meta name="claude:search" content="An explorer of 157 internet routing rules found in M-Lab traceroutes, where traffic between two countries mostly detours through a third place. Filter rules by country, network or RIPE Atlas check, open one, and read every traceroute behind it on a map, a delay chart and hop by hop. A white page with orange detour lines; a route atlas or traceroute browser.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600&family=Sofia+Sans+Condensed:wght@700;800&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#120d0b);--ink:light-dark(#15110f,#f4ece8);--soft:light-dark(#645b56,#b3a59e);--rule:light-dark(#ddd6d2,#3a2f2a);--pane:light-dark(#f6f2f0,#1d1613);--sea:light-dark(#f6f2f0,#1d1613);--land:light-dark(#dfd7d2,#3a2f2a);--edge:light-dark(#fff,#120d0b);--det:light-dark(#e8400f,#f0562a);--not:light-dark(#1a6fb0,#3d8fd6);--dettext:light-dark(#b52d05,#ff8a62)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 "Instrument Sans",system-ui,sans-serif;overflow-x:clip}
+.wrap{max-width:1320px;margin:0 auto;padding:0 max(16px,2.5vw)}
+h1,h2,h3{font-family:"Sofia Sans Condensed","Arial Narrow",sans-serif;font-weight:800;line-height:1.05;margin:0;text-wrap:balance}
+header{text-align:center;padding:28px 0 20px}
+h1{font-size:clamp(34px,5vw,52px)}
+header p{margin:10px 0 0;color:var(--soft)}
+h2{font-size:clamp(28px,3.4vw,40px)}
+h3{font-size:23px;margin:34px 0 10px}
+p{margin:0 0 10px}
+button,select,input{font:inherit;color:inherit;background:var(--bg);border:1px solid var(--rule);border-radius:4px;min-height:44px;padding:0 12px;width:100%}
+input,select{font-size:16px}
+button{cursor:pointer;width:auto}
+button:hover{border-color:var(--ink)}
+:focus-visible{outline:3px solid var(--not);outline-offset:1px}
+label{display:block;font-size:13px;color:var(--soft)}
+#filters{display:grid;grid-template-columns:2fr repeat(5,1fr) auto;gap:10px;align-items:end;padding:14px 0;border-block:1px solid var(--rule)}
+#tool{display:grid;grid-template-columns:minmax(0,380px) minmax(0,1fr);gap:28px;margin-top:0}
+#left{border-right:1px solid var(--rule);padding:14px 14px 0 0}
+#count{font-weight:600;margin-bottom:6px}
+#list{height:calc(100vh - 120px);min-height:520px;overflow-y:auto;position:relative}
+#side{position:sticky;top:0}
+.grp{font:800 19px/1.2 "Sofia Sans Condensed","Arial Narrow",sans-serif;padding:16px 8px 5px 8px;border-bottom:1px solid var(--rule)}
+.rule{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:0 12px;width:100%;text-align:left;border:0;border-bottom:1px solid var(--rule);border-radius:0;padding:9px 8px;background:none;line-height:1.35}
+.rule:hover{background:var(--pane)}
+.rule[aria-current=true]{background:var(--ink);color:var(--bg)}
+.rule[aria-current=true] small{color:inherit}
+.rule b{font-weight:600;overflow-wrap:anywhere}
+small{font-size:13px;color:var(--soft)}
+.num{font-variant-numeric:tabular-nums;text-align:right;white-space:nowrap}
+#right{padding-top:18px}
+#back{display:none;margin-bottom:14px}
+.map{position:relative;background:var(--sea);margin:14px 0 0;overflow:hidden}
+.map svg{display:block;width:100%;height:clamp(300px,46vh,480px)}
+.map text{font-size:13px;font-weight:600;fill:var(--ink);paint-order:stroke;stroke:var(--sea);stroke-width:4px;stroke-linejoin:round}
+.key{display:flex;flex-wrap:wrap;gap:4px 20px;font-size:14px;color:var(--soft);padding:8px 0 0}
+.key i{display:inline-block;width:20px;height:4px;vertical-align:middle;margin-right:7px;background:var(--c)}
+.key i.dash{height:0;border-top:2px dashed var(--ink);background:none}
+.figs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));border-block:1px solid var(--rule);margin-top:16px}
+.figs div{padding:12px 14px;border-left:1px solid var(--rule)}.figs div:first-child{border:0;padding-left:0}
+.figs strong{display:block;font:800 clamp(28px,3vw,38px)/1.05 "Sofia Sans Condensed","Arial Narrow",sans-serif}
+.figs span{font-size:14px;color:var(--soft);line-height:1.35;display:block}
+.figs div:first-child strong{color:var(--dettext)}
+.note{background:var(--pane);padding:12px 14px;margin:16px 0 0}
+.note ul{margin:4px 0 0;padding-left:20px}
+#dots{display:block;width:100%}
+#dots text{font-size:13px;fill:var(--soft)}
+#dots circle{cursor:pointer}
+.hub{display:grid;grid-template-columns:minmax(0,17em) minmax(0,1fr) 7.5em;gap:12px;align-items:center;width:100%;border:0;border-radius:0;padding:4px 6px;text-align:left;background:none;line-height:1.3}
+.hub:hover,.hub[aria-pressed=true]{background:var(--pane)}
+.hub[aria-pressed=true] b{text-decoration:underline}
+.hub i{display:block;height:14px;background:var(--det);border-radius:0 4px 4px 0;min-width:2px}
+.row{display:flex;flex-wrap:wrap;gap:10px;align-items:end;margin-bottom:8px}.row label{flex:0 1 190px}
+details.tr{border-bottom:1px solid var(--rule)}
+details.tr>summary{display:grid;grid-template-columns:4.6em minmax(0,1fr) 5em;gap:12px;padding:10px 6px;cursor:pointer;list-style:none;min-height:44px}
+details.tr>summary::-webkit-details-marker{display:none}
+details.tr>summary:hover,details.tr[open]{background:var(--pane)}
+.path em{font-style:normal;font-weight:600;color:var(--dettext)}
+.path s{text-decoration:none;color:var(--soft);padding:0 1px}
+table{border-collapse:collapse;width:100%;font-size:14px}
+th{font-weight:500;color:var(--soft);text-align:left}
+th,td{padding:6px;border-top:1px solid var(--rule);vertical-align:top}
+.hops{padding:0 6px 14px}
+tr.at td{color:var(--dettext);font-weight:600}
+.more{margin:12px 0}
+.about{border-top:1px solid var(--rule);margin-top:44px;padding:30px 0 50px}
+.about h2{margin-bottom:14px}.about h3{margin-top:22px}
+.about ul{padding-left:20px;margin:0}.about li{margin-bottom:6px}
+#tip{position:fixed;pointer-events:none;background:var(--ink);color:var(--bg);font-size:14px;padding:6px 10px;border-radius:4px;max-width:280px;z-index:9;line-height:1.35}
+@media(max-width:1080px){#filters{grid-template-columns:repeat(3,minmax(0,1fr))}#filters label:first-child{grid-column:1/3}}
+@media(max-width:900px){#tool{grid-template-columns:minmax(0,1fr)}#left{border:0;padding-right:0}#list{height:auto;min-height:0;max-height:none}#side{position:static}#back{display:block}body.open #left,body.open #filters,body.open header{display:none}}
+@media(max-width:600px){#filters{grid-template-columns:repeat(2,minmax(0,1fr))}#filters label:first-child{grid-column:1/3}.figs{grid-template-columns:repeat(2,minmax(0,1fr))}.figs div{border:0;padding:10px 8px 10px 0}.hub{grid-template-columns:minmax(0,1fr) 6.5em}.hub>span:nth-child(2){grid-row:2;grid-column:1/3}details.tr>summary{grid-template-columns:3.6em minmax(0,1fr) 4.2em;gap:8px}}
+</style></head><body><div class="wrap">
+<header><h1>157 routes that take a detour every day</h1>
+<p>Each rule says: tests between this M-Lab server network and this client network mostly go out of their way, and they did so on all four days, 7 to 10 December 2026. Open a rule to see each traceroute it was built from.</p></header>
+<div id="filters">
+<label>Search networks, cities, countries<input id="q" type="search" placeholder="Airtel, Singapore, Pakistan"></label>
+<label>From<select id="src"></select></label><label>To<select id="dst"></select></label><label>Detour through<select id="hub"></select></label>
+<label>RIPE Atlas check<select id="atl"></select></label>
+<label>Sort by<select id="sort"><option value="pair">Country pair</option><option value="carrier">Carrier</option><option value="traces">Most traceroutes</option><option value="extra">Longest detour</option><option value="share">Highest detour share</option></select></label>
+<button id="reset">Clear</button></div>
+<div id="tool"><div id="left"><div id="side"><div id="count" role="status">Loading the rules…</div><div id="list"></div></div></div><main id="right"><p id="load">Loading the traceroutes…</p></main></div>
+<section class="about"><h2>How to read a rule</h2>
+<p>A rule covers one client network, one M-Lab server network, and the country at each end. It is listed when there were at least 5 usable traceroutes on each of the four days and at least half of them detoured on every one of those days. The carrier is the network of the router at the farthest out-of-the-way city.</p>
+<p>A traceroute counts as a detour when going through that city adds more than 20 ms, and more than 30% of the direct route, on the fibre map. The expected delay is the fibre map's shortest route times 1.3.</p>
+<h3>What the RIPE Atlas check means</h3>
+<ul id="defs"></ul>
+<h3>What to keep in mind</h3>
+<ul><li>Most rules rest on one M-Lab server: 145 of the 157. They describe that server's routes, not the whole country's.</li>
+<li>For each day, the data keeps only the fastest traceroute for each M-Lab site, client city and client network. The counts here are those traceroutes, not all speed tests.</li>
+<li>The measured delay is to the last router that answered, which can be short of the client. A near-zero delay means the traceroute stopped early.</li>
+<li>The routes run from the M-Lab server to the client. The way back can differ.</li>
+<li>City names come from address location databases, checked against the measured delay. A wrong location could still create or move a detour.</li>
+<li>Traceroutes with too few located routers, or a delay too short for the route they showed, were left out before counting.</li>
+<li>RIPE Atlas has one traceroute per pair of anchors, so it cannot show whether a route is stable. A rule that Atlas does not see country-wide can still be true for its own server.</li>
+<li>Client and router addresses are not included on this page.</li></ul></section></div>
+<div id="tip" hidden></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/d3/7.9.0/d3.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/topojson/3.0.2/topojson.min.js"></script>
+<script>
+{
+const $=i=>document.getElementById(i),esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const DN=new Intl.DisplayNames(['en'],{type:'region'}),cn=c=>{try{return DN.of(c)}catch{return c||'unknown'}};
+const DAYS=['7 Dec','8 Dec','9 Dec','10 Dec'];
+const AT={confirmed:['Atlas agrees','At least half of the Atlas paths between the two countries detour, most often through the same country as the rule.'],'detours elsewhere':['Atlas detours elsewhere','At least half detour, but most often through another country.'],'not country-wide':['Not country-wide','Fewer than half of the Atlas paths detour, so the rule does not hold for the country as a whole.'],'not covered':['Not covered','Fewer than 5 Atlas paths, or all from one source network, so Atlas cannot say.']};
+let R=[],T,P,N={},A,W,cur=-1,sel=null,hubF='',redraw=()=>{};
+const net=a=>a==null||a==='None'?'':N[a]||'AS'+a,city=i=>P[i][0]==='?'?'Unknown city':P[i][0];
+const id=r=>`r-${r.client_as}-${r.server_as}-${r.src_cc}-${r.dst_cc}`,pair=r=>r.src_cc===r.dst_cc?`Within ${cn(r.src_cc)}`:`${cn(r.src_cc)} → ${cn(r.dst_cc)}`;
+const topCity=r=>r.cities.split('; ')[0].replace(/ [A-Z]{2} \d+%$/,'');
+const pct=(a,b)=>Math.round(100*a/b)+'%';
+$('defs').innerHTML=Object.values(AT).map(a=>`<li><b>${a[0]}.</b> ${a[1]}</li>`).join('');
+
+function options(){
+  const c=k=>[...new Set(R.map(r=>r[k]))].sort((a,b)=>cn(a).localeCompare(cn(b)));
+  for(const [e,k] of [['src','src_cc'],['dst','dst_cc'],['hub','hub_cc']])$(e).innerHTML='<option value="">Any</option>'+c(k).map(x=>`<option value="${esc(x)}">${esc(cn(x))} (${R.filter(r=>r[k]===x).length})</option>`).join('');
+  $('atl').innerHTML='<option value="">Any</option>'+Object.keys(AT).map(k=>`<option value="${k}">${AT[k][0]} (${R.filter(r=>r.atlas===k).length})</option>`).join('');
+}
+function shown(){
+  const q=$('q').value.toLowerCase().split(/\s+/).filter(Boolean);
+  return R.map((r,i)=>i).filter(i=>{const r=R[i];return(!$('src').value||r.src_cc===$('src').value)&&(!$('dst').value||r.dst_cc===$('dst').value)&&(!$('hub').value||r.hub_cc===$('hub').value)&&(!$('atl').value||r.atlas===$('atl').value)&&q.every(w=>r.text.includes(w))});
+}
+function list(){
+  const s=$('sort').value,ix=shown(),g=s==='pair'?pair:s==='carrier'?r=>r.carrier_name:null;
+  const val={traces:r=>r.traces,extra:r=>r.extra_ms,share:r=>r.detour_share}[s]||(r=>r.traces);
+  const n={};if(g)ix.forEach(i=>n[g(R[i])]=(n[g(R[i])]||0)+1);
+  ix.sort((a,b)=>(g?n[g(R[b])]-n[g(R[a])]||g(R[a]).localeCompare(g(R[b])):0)||val(R[b])-val(R[a]));
+  let last;$('list').innerHTML=ix.map(i=>{const r=R[i],h=g&&g(r)!==last?`<div class="grp">${esc(last=g(r))} <small>${n[last]} ${n[last]>1?'rules':'rule'}</small></div>`:'';
+    const line=s==='pair'?`via ${topCity(r)}, ${r.carrier_name}`:s==='carrier'?`${pair(r)}, via ${topCity(r)}`:`${pair(r)}, via ${topCity(r)}, ${r.carrier_name}`;
+    return h+`<button class="rule" data-i="${i}" aria-current="${i===cur}"><span><b>${esc(r.client)}</b><br><small>${esc(line)}</small></span><span class="num">${s==='extra'?'+'+Math.round(r.extra_ms)+' ms':pct(r.detours,r.traces)}<br><small>${s==='extra'?'detour adds':'of '+r.traces}</small></span></button>`}).join('')||'<p style="padding:14px 8px">No rule matches these filters. Clear one to see more.</p>';
+  $('count').textContent=`${ix.length} of ${R.length} rules, ${ix.reduce((a,i)=>a+R[i].traces,0).toLocaleString('en')} traceroutes`;
+  if(cur<0&&T)overview(ix);
+}
+
+/* maps */
+function map(svg,lines,dots,labels){
+  const w=svg.clientWidth,h=svg.clientHeight;if(!w||!dots.length)return;
+  const rad=Math.PI/180,mx=d3.mean(dots,d=>Math.cos(d.ll[0]*rad)),my=d3.mean(dots,d=>Math.sin(d.ll[0]*rad)),lon=Math.atan2(my,mx)/rad;
+  const pad=Math.min(70,w*.12),pr=d3.geoNaturalEarth1().rotate([-lon,0]).fitExtent([[pad,40],[w-pad,h-40]],{type:'GeometryCollection',geometries:[{type:'MultiPoint',coordinates:dots.map(d=>d.ll)},...lines.map(l=>({type:'LineString',coordinates:l.ll}))]});
+  const max=w*3.2;if(!(pr.scale()<max)){const c=d3.geoCentroid({type:'MultiPoint',coordinates:dots.map(d=>d.ll)});pr.scale(max).translate([0,0]);const p=pr(c);pr.translate([w/2-p[0],h/2-p[1]])}
+  pr.clipExtent([[-20,-20],[w+20,h+20]]);const path=d3.geoPath(pr);
+  let s=`<path d="${path(W)}" fill="var(--land)" stroke="var(--edge)" stroke-width=".7"/>`;
+  for(const l of lines)s+=`<path d="${path({type:'LineString',coordinates:l.ll})||''}" fill="none" stroke="${l.c}" stroke-width="${l.w}" stroke-opacity="${l.o||1}" stroke-linecap="round" stroke-linejoin="round" ${l.dash?'stroke-dasharray="5 5"':''}/>`;
+  for(const d of dots){const p=pr(d.ll);s+=`<circle cx="${p[0]}" cy="${p[1]}" r="${d.r}" fill="${d.c}" stroke="var(--sea)" stroke-width="1.5" ${d.k?`data-hub="${esc(d.k)}" style="cursor:pointer"`:''} data-t="${esc(d.t)}"/>`}
+  const box=[];for(const l of labels){const p=pr(l.ll),tw=l.t.length*7.2;
+    for(const [dx,dy,a] of [[10,4,0],[-10,4,1],[0,-12,.5],[0,22,.5],[10,-12,0],[10,20,0],[-10,-12,1],[-10,20,1]]){const x=p[0]+dx-a*tw,y=p[1]+dy,b=[x,y-13,x+tw,y+4];
+      if(x<4||b[2]>w-4||b[1]<2||b[3]>h-2||box.some(o=>b[0]<o[2]&&b[2]>o[0]&&b[1]<o[3]&&b[3]>o[1]))continue;
+      box.push(b);s+=`<text x="${x}" y="${y}">${esc(l.t)}</text>`;break}}
+  svg.innerHTML=s;
+}
+const ll=i=>[P[i][3],P[i][2]];
+function overview(ix){
+  const H={},L={};
+  for(const i of ix){const t=typical(i);if(!t)continue;const a=t[6],h=a[t[2]][0],k=city(h)+'|'+P[h][1];(H[k]??={ll:ll(h),n:0,cc:P[h][1],name:city(h)}).n++;
+    const lk=[a[0][0],h,R[i].dst_cc].join();(L[lk]??={ll:[ll(a[0][0]),ll(h),ll(a.at(-1)[0])],n:0}).n++}
+  $('right').innerHTML=`<h2>${ix.length===R.length?'Where the detours go':'Where these '+ix.length+' detour'}</h2><p style="margin-top:8px">One typical traceroute per rule, from the M-Lab server through the detour city to the client. Circles count the rules detouring through each city; click one to keep only that country.</p><div class="map"><svg id="om" role="img" aria-label="World map of the detours; the list beside it holds the same rules"></svg></div>${bars(H,ix.length)}`;
+  const hs=Object.entries(H).sort((a,b)=>b[1].n-a[1].n);
+  redraw=()=>map($('om'),Object.values(L).map(l=>({ll:l.ll,c:'var(--det)',w:1+Math.sqrt(l.n)*.6,o:.55})),hs.map(([k,h])=>({ll:h.ll,r:4+Math.sqrt(h.n)*2.4,c:'var(--ink)',k:h.cc,t:`${h.name}, ${cn(h.cc)}: ${h.n} ${h.n>1?'rules':'rule'}`})),hs.slice(0,12).map(([k,h])=>({ll:h.ll,t:h.name+' '+h.n})));
+  redraw();
+}
+const bars=(H,n)=>{const h=Object.values(H).sort((a,b)=>b.n-a.n).slice(0,8);return h.length?`<h3>Busiest detour cities</h3>`+h.map(x=>`<button class="hub" data-cc="${esc(x.cc)}"><span><b>${esc(x.name)}</b> <small>${esc(cn(x.cc))}</small></span><span><i style="width:${100*x.n/h[0].n}%"></i></span><span class="num">${x.n} of ${n} rules</span></button>`).join(''):''};
+function typical(i){const d=T[i].filter(t=>t[1]),c=topCity(R[i]),e=d.filter(t=>P[t[6][t[2]][0]][0]===c),u=e.length?e:d,m=d3.median(u,t=>t[3]);return d3.least(u,t=>Math.abs(t[3]-m))}
+
+/* one rule */
+const chain=(h,at)=>{const o=[];h.forEach((x,j)=>{const c=city(x[0]);if(o.length&&o.at(-1)[0]===c)o.at(-1)[1]||=j===at;else o.push([c,j===at])});return o.map(x=>x[1]?`<em>${esc(x[0])}</em>`:esc(x[0])).join(' <s>→</s> ')};
+function open(i){
+  cur=i;sel=null;hubF='';document.body.classList.add('open');const r=R[i],ts=T[i],t0=typical(i);
+  const H={};ts.forEach(t=>{if(!t[1])return;const h=t[6][t[2]],k=P[h[0]][0]+'|'+P[h[0]][1]+'|'+h[1];(H[k]??={k,n:0,p:h[0],a:h[1]}).n++;t.k=k});
+  const hs=Object.values(H).sort((a,b)=>b.n-a.n),nh={city:'city',country:'country',carrier:'carrier'},bad=['city','country','carrier'].filter(k=>!r['same_'+k]);
+  const warn=[];if(r.sites===1)warn.push(`All of it comes from one M-Lab server site, ${r.site_names[0]}.`);if(bad.length)warn.push(`No single detour ${bad.join(' or ')} leads on every day with at least half of the detours.`);if(r.traces<30)warn.push(`Only ${r.traces} traceroutes over the four days.`);if(r.detour_share<.7)warn.push(`${r.traces-r.detours} of ${r.traces} traceroutes did not detour.`);
+  $('right').innerHTML=`<button id="back">← All rules</button><h2 tabindex="-1" id="rt">${esc(pair(r))} through ${esc(r.hub_cc===r.src_cc&&r.src_cc===r.dst_cc?topCity(r):cn(r.hub_cc))}</h2>
+<p style="margin:8px 0 0">From ${esc(r.server)} (AS${r.server_as}) to clients of <b>${esc(r.client)}</b> (AS${r.client_as}). At the detour city, ${r.carrier_share===1?'always':'most often'} carried by <b>${esc(r.carrier_name)}</b> (AS${r.carrier})${r.carrier_is_server?', the server\'s own network':r.carrier_is_client?', the client\'s own network':''}.</p>
+<div class="map"><svg id="rm" role="img" aria-label="Map of the traceroutes of this rule; the list below holds the same paths"></svg></div><div class="key"><span><i style="--c:var(--det)"></i>Detours</span><span><i style="--c:var(--not)"></i>Does not detour</span><span><i class="dash"></i>Straight to the client</span><span id="selnote"></span></div>
+<div class="figs"><div><strong>${r.detours} of ${r.traces}</strong><span>traceroutes detour</span></div><div><strong>${Math.round(r.med_rtt)} ms</strong><span>median measured delay</span></div><div><strong>${r.fiber_model<10?r.fiber_model:Math.round(r.fiber_model)} ms</strong><span>median expected without a detour</span></div><div><strong>+${Math.round(r.extra_ms)} ms</strong><span>added by the detour, on the fibre map</span></div></div>
+${warn.length?`<div class="note"><b>Weak points of this rule</b><ul>${warn.map(w=>`<li>${esc(w)}</li>`).join('')}</ul></div>`:''}
+<h3>Measured delay, one dot per traceroute</h3><svg id="dots" role="img" aria-label="Delay of each traceroute by day; the list below holds the same values"></svg>
+<h3>Where it detours, and on which network</h3><div id="hubs">${hs.map(h=>`<button class="hub" data-k="${esc(h.k)}" aria-pressed="false"><span><b>${esc(city(h.p))}</b>, ${esc(cn(P[h.p][1]))}<br><small>${esc(net(h.a)||'network unknown')}</small></span><span><i style="width:${100*h.n/hs[0].n}%"></i></span><span class="num">${h.n} (${pct(h.n,r.detours)})</span></button>`).join('')}</div>
+<h3>The M-Lab traceroutes</h3><div class="row"><label>Day<select id="fd"><option value="">All four days</option>${DAYS.map((d,j)=>`<option value="${j}">${d}</option>`).join('')}</select></label><label>Path<select id="fp"><option value="">All</option><option value="1">Detours (${r.detours})</option><option value="0">Does not detour (${r.traces-r.detours})</option></select></label></div><p id="tn" role="status"></p><div id="tl"></div>
+<h3>RIPE Atlas, ${r.src_cc===r.dst_cc?'':'same two countries: '}${AT[r.atlas][0].toLowerCase().replace(/^atlas/,'Atlas')}</h3><p>${atlasText(r)}</p><div id="al">${r.atlas_paths?'<button id="ab" class="more">Show the Atlas paths</button>':''}</div>`;
+  const all=()=>{const L=new Map(),sh=ts.filter(t=>!hubF||t.k===hubF);sh.forEach(t=>{const k=t[1]+t[6].map(h=>h[0]).join();L.has(k)?L.get(k).n++:L.set(k,{t,n:1})});return[...L.values()].sort((a,b)=>b.t[1]-a.t[1]||a.n-b.n).sort((a,b)=>a.t[1]-b.t[1])};
+  const draw=()=>{const f=sel||t0,lines=[];if(!sel)for(const x of all().slice(-140))lines.push({ll:x.t[6].map(h=>ll(h[0])),c:x.t[1]?'var(--det)':'var(--not)',w:1+Math.log2(x.n+1)*.8,o:.4});
+    else lines.push({ll:f[6].map(h=>ll(h[0])),c:f[1]?'var(--det)':'var(--not)',w:3.5});
+    lines.push({ll:[ll(f[6][0][0]),ll(f[6].at(-1)[0])],c:'var(--ink)',w:1.8,dash:1});
+    const D=new Map(),src=sel?[f]:sh();function sh(){return ts.filter(t=>!hubF||t.k===hubF)}
+    for(const t of src)t[6].forEach((h,j)=>{if(sel||j===0||j===t[2]||j===t[6].length-1){const k=h[0],o=D.get(k)||{};D.set(k,{hub:o.hub||j===t[2],end:o.end||j===0||j===t[6].length-1})}});
+    const dots=[...D].map(([k,v])=>({ll:ll(k),r:v.hub?6:v.end?3.5:2.5,c:v.hub?'var(--det)':'var(--ink)',t:`${city(k)}, ${cn(P[k][1])}`})).sort((a,b)=>a.r-b.r);
+    const lab=[f[6][0][0],...(f[2]>=0?[f[6][f[2]][0]]:[]),f[6].at(-1)[0],...(sel?f[6].map(h=>h[0]):hs.slice(0,3).map(h=>h.p))],seen=new Set();
+    map($('rm'),lines,dots,lab.filter(k=>!seen.has(city(k))&&seen.add(city(k))).map(k=>({ll:ll(k),t:city(k)})));
+    $('selnote').textContent=sel?'Showing the traceroute you opened':'';plot(r,ts)};
+  redraw=draw;
+  let lim=15;const rows=()=>{const d=$('fd').value,p=$('fp').value,s=ts.map((t,j)=>j).filter(j=>(d===''||ts[j][0]==d)&&(p===''||ts[j][1]==p)&&(!hubF||ts[j].k===hubF));
+    $('tn').textContent=`${s.length} ${s.length===1?'traceroute':'traceroutes'}${hubF?` through ${city(H[hubF].p)}, ${net(H[hubF].a)}`:''}. Open one to see its hops and its path on the map.`;
+    $('tl').innerHTML=s.slice(0,lim).map(j=>{const t=ts[j];return`<details class="tr" data-j="${j}"><summary><small>${DAYS[t[0]]}</small><span class="path">${chain(t[6],t[2])}</span><span class="num">${Math.round(t[3])} ms</span></summary></details>`}).join('')+(s.length>lim?`<button class="more" id="tm">Show ${Math.min(30,s.length-lim)} more</button>`:'');
+    if($('tm'))$('tm').onclick=()=>{lim+=30;rows()}};
+  const pick=(j,scroll)=>{sel=j==null?null:ts[j];draw();if(scroll){if(!$('tl').querySelector(`[data-j="${j}"]`)){$('fd').value='';$('fp').value='';hubF='';press();lim=ts.length;rows()}const e=$('tl').querySelector(`[data-j="${j}"]`);e.open=true;e.scrollIntoView({block:'center'})}};
+  const press=()=>document.querySelectorAll('#hubs .hub').forEach(b=>b.setAttribute('aria-pressed',b.dataset.k===hubF));
+  $('fd').onchange=$('fp').onchange=()=>{lim=15;rows()};
+  $('hubs').onclick=e=>{const b=e.target.closest('.hub');if(!b)return;hubF=hubF===b.dataset.k?'':b.dataset.k;sel=null;press();lim=15;rows();draw()};
+  $('tl').addEventListener('toggle',e=>{const d=e.target;if(!d.matches?.('.tr'))return;const j=+d.dataset.j,t=ts[j];
+    if(d.open){if(!d.querySelector('.hops'))d.insertAdjacentHTML('beforeend',`<div class="hops"><table><tr><th>Place</th><th>Network</th><th class="num">Delay</th></tr>${t[6].map((h,q)=>`<tr class="${q===t[2]?'at':''}"><td>${esc(city(h[0]))}, ${esc(cn(P[h[0]][1]))}</td><td>${esc(q===0?'M-Lab server, '+r.server:q===t[6].length-1&&h[1]==null?'Client, '+r.client:net(h[1])?net(h[1])+' (AS'+h[1]+')':'unknown')}</td><td class="num">${q===t[6].length-1&&h[1]==null?'':h[2]+' ms'}</td></tr>`).join('')}</table><small>${t[1]?`Expected without the detour: ${t[4]} ms. The detour adds ${t[5]} ms on the fibre map.`:`Expected on the direct route: ${t[4]} ms.`}</small></div>`);
+      $('tl').querySelectorAll('details[open]').forEach(o=>{if(o!==d)o.open=false});sel=t;draw()}else if(sel===t){sel=null;draw()}},true);
+  $('dots').onclick=e=>{const c=e.target.closest('circle');if(c)pick(+c.dataset.j,true)};
+  if($('ab'))$('ab').onclick=()=>atlas(r);
+  $('back').onclick=()=>{location.hash='all'};
+  rows();draw();
+}
+function plot(r,ts){
+  const e=$('dots'),w=e.clientWidth,row=46,top=30,left=106;if(!w)return;const h=top+4*row+26;e.style.height=h+'px';
+  const v=ts.map(t=>t[3]).sort(d3.ascending),cap=Math.max(1.15*d3.quantile(v,.97),r.fiber_model*1.2,10),x=d3.scaleLinear([0,cap],[left,w-14]).nice(),lim=x.domain()[1],over=v.filter(a=>a>lim).length;
+  let s=x.ticks(w<500?4:8).map(k=>`<line x1="${x(k)}" x2="${x(k)}" y1="${top}" y2="${top+4*row}" stroke="var(--rule)"/><text x="${x(k)}" y="${h-8}" text-anchor="middle">${k}${k?'':' ms'}</text>`).join('');
+  DAYS.forEach((d,j)=>{const n=r.per_day[j],y=top+j*row+row/2;s+=`<text x="0" y="${y-3}" style="fill:var(--ink)">${d}</text><text x="0" y="${y+14}">${n[1]} of ${n[0]}</text>`});
+  const fx=x(r.fiber_model);s+=`<line x1="${fx}" x2="${fx}" y1="${top-6}" y2="${top+4*row}" stroke="var(--ink)" stroke-width="1.8" stroke-dasharray="5 5"/><text x="${Math.min(fx+6,w-190)}" y="${top-12}" style="fill:var(--ink)">Expected without a detour</text>`;
+  const seen={};ts.forEach((t,j)=>{const cx=x(Math.min(t[3],lim)),k=t[0]+'|'+Math.round(cx/5),n=seen[k]=(seen[k]??-1)+1,o=(n%2?1:-1)*Math.ceil((n%9)/2)*4;
+    s+=`<circle cx="${cx.toFixed(1)}" cy="${top+t[0]*row+row/2+o}" r="${sel===t?7:4}" fill="${t[1]?'var(--det)':'var(--not)'}" fill-opacity="${sel&&sel!==t?.25:.75}" stroke="${sel===t?'var(--ink)':'var(--bg)'}" stroke-width="${sel===t?2:.8}" data-j="${j}" data-t="${esc(`${DAYS[t[0]]}, ${t[3]} ms, ${t[1]?'detours through '+city(t[6][t[2]][0]):'does not detour'}`)}"/>`});
+  if(over)s+=`<text x="${w-14}" y="${top-12}" text-anchor="end">${over} beyond ${lim} ms, at the edge</text>`;
+  e.innerHTML=s;
+}
+function atlasText(r){
+  if(!r.atlas_paths)return'No usable Atlas path between these two countries.';
+  const p=`Of ${r.atlas_paths.toLocaleString('en')} Atlas ${r.atlas_paths>1?'paths':'path'} from ${r.atlas_nets} source ${r.atlas_nets>1?'networks':'network'}, ${r.atlas_detours} ${r.atlas_detours===1?'detours':'detour'}, ${r.atlas_via} of them through ${esc(cn(r.hub_cc))}. `;
+  return p+AT[r.atlas][1]+(r.atlas!=='not covered'&&!r.atlas_clear?' With so few paths, the share could be on either side of one half.':'');
+}
+async function atlas(r){
+  $('al').innerHTML='<p>Loading the Atlas paths…</p>';const at=cur;
+  try{A??=await get('atlas.json')}catch{if(at===cur)$('al').innerHTML='<p>The Atlas paths did not load. Reload the page to try again.</p>';return}
+  if(at!==cur)return;const g=A.find(x=>x[0]===r.src_cc&&x[1]===r.dst_cc)[2].slice().sort((a,b)=>(b[2]>=0)-(a[2]>=0)||b[3]-a[3]);let n=20;
+  const f=()=>{$('al').innerHTML=`<p>Detours first, then the longest delay. City names are the nearest town to each router's location.</p>`+g.slice(0,n).map(p=>`<details class="tr"><summary><small>${p[2]>=0?'Detour':'Direct'}</small><span class="path">${chain(p[4],p[2])}<br><small>${esc(net(p[0]))} to ${esc(net(p[1]))}</small></span><span class="num">${Math.round(p[3])} ms</span></summary><div class="hops"><table><tr><th>Place</th><th>Network</th></tr>${p[4].map((h,q)=>`<tr class="${q===p[2]?'at':''}"><td>${esc(city(h[0]))}, ${esc(cn(P[h[0]][1]))}</td><td>${esc(h[1]==='?'?'unknown':net(h[1])||'unknown')}</td></tr>`).join('')}</table></div></details>`).join('')+(g.length>n?`<button class="more" id="am">Show ${Math.min(50,g.length-n)} more of ${(g.length-n).toLocaleString('en')}</button>`:'');if($('am'))$('am').onclick=()=>{n+=50;f()}};f();
+}
+
+const wait=ms=>new Promise(r=>setTimeout(r,ms));
+async function get(u,on,left=2){try{return await get1(u,on)}catch(e){if(!left)throw e;await wait(700);return get(u,on,left-1)}}
+async function get1(u,on){const q=await fetch(u);if(!q.ok)throw Error(u);if(!on)return q.json();const rd=q.body.getReader(),b=[];let n=0;for(;;){const{done,value}=await rd.read();if(done)break;b.push(value);on(n+=value.length)}return JSON.parse(await new Blob(b).text())}
+function route(first){const i=R.findIndex(r=>'#'+id(r)===location.hash);if(!T)return;
+  if(i>=0){open(i);list();const e=$('list').querySelector('[aria-current=true]');if(e&&innerWidth>900){const l=$('list');if(e.offsetTop<l.scrollTop||e.offsetTop>l.scrollTop+l.clientHeight-60)l.scrollTop=e.offsetTop-120}if(!first){$('rt').focus({preventScroll:true});if(innerWidth<=900)scrollTo(0,0);else if($('right').getBoundingClientRect().top<0)$('tool').scrollIntoView()}}
+  else{cur=-1;sel=null;document.body.classList.remove('open');list()}}
+$('list').onclick=e=>{const b=e.target.closest('.rule');if(b)location.hash=id(R[+b.dataset.i])};
+$('right').addEventListener('click',e=>{const c=e.target.closest('[data-hub],[data-cc]');if(c&&cur<0){$('hub').value=c.dataset.hub||c.dataset.cc;list()}});
+for(const i of ['q','src','dst','hub','atl','sort'])$(i).addEventListener('input',list);
+$('reset').onclick=()=>{for(const i of ['q','src','dst','hub','atl'])$(i).value='';if(location.hash&&location.hash!=='#all')location.hash='all';else list()};
+addEventListener('hashchange',()=>route());
+let lastW=0;const ro=new ResizeObserver(()=>{const w=$('right').clientWidth;if(w!==lastW){lastW=w;redraw()}});ro.observe($('right'));
+document.addEventListener('pointermove',e=>{const t=e.target.closest?.('[data-t]');$('tip').hidden=!t;if(t){$('tip').textContent=t.dataset.t;$('tip').style.left=Math.min(e.clientX+14,innerWidth-250)+'px';$('tip').style.top=Math.max(4,e.clientY-40)+'px'}});
+(async()=>{try{
+  const tr=get('traces.json',n=>{if($('load'))$('load').textContent=`Loading the traceroutes, ${(n/1e6).toFixed(1)} MB so far`}),wo=get('world.json'),pl=get('places.json'),ne=get('networks.json');
+  R=await get('rules.json');R.forEach(r=>r.text=[r.client,r.server,r.carrier_name,r.other_carriers,r.cities,'as'+r.client_as,'as'+r.server_as,'as'+r.carrier,...[r.src_cc,r.dst_cc,r.hub_cc].map(cn),...r.site_names].join(' ').toLowerCase());
+  options();list();let w;[w,P,N]=await Promise.all([wo,pl,ne]);N=Object.fromEntries(N);W=topojson.feature(w,w.objects.countries);W.features=W.features.filter(f=>f.properties.name!=='Antarctica');T=await tr;route(true);
+}catch(e){console.error(e);const m='The data did not load. Reload the page to try again.';if($('load'))$('load').textContent=m;$('count').textContent=m}})();
+}
+</script></body></html>

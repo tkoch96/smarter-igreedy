@@ -86,6 +86,20 @@ def short_city(c):
     return (c or '?').split('-')[0]
 
 
+def by_carrier(day_detours, dl):
+    """The detours of one route (day -> results) per network of the hub router, counted trace by trace, most used first."""
+    g = collections.defaultdict(list)
+    for d in dl:
+        for r in day_detours.get(d, []):
+            g[r['hub'][2]].append((d, short_city(r['hub'][3]), r['hub'][4], r['extra']))
+    out = []
+    for carrier, x in sorted(g.items(), key=lambda kv: -len(kv[1])):
+        cities = [[c, cc, {d: sum((e[0], e[1], e[2]) == (d, c, cc) for e in x) for d in dl}] for (c, cc), _ in C((e[1], e[2]) for e in x).most_common()]
+        out.append({'carrier': carrier, 'traces': len(x), 'per_day': {d: sum(e[0] == d for e in x) for d in dl},
+                    'extra_ms': round(float(np.median([e[3] for e in x])), 1), 'cities': cities})
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('out'); ap.add_argument('days', nargs='+')
@@ -203,13 +217,14 @@ def main():
         n['routes'].append({'server_as': sas, 'src_cc': scc, 'dst_cc': dcc, 'traces': len(allr), 'detour_share': round(len(det) / len(allr), 3),
                             'per_day': per_day, 'med_rtt': round(float(np.median([r['t']['rtt'] for r in allr])), 1),
                             'med_model': round(float(np.median([r['model'] for r in allr])), 1),
-                            'sites': sorted({r['t']['site'] for r in allr}), 'detours': detours})
+                            'sites': sorted({r['t']['site'] for r in allr}), 'detours': detours,
+                            'by_carrier': by_carrier({d: [r for r in v.get(d, []) if r['det']] for d in dl}, dl)})
     out = []
     for n in nets.values():
         n['countries'] = [c for c, _ in n['countries'].most_common()]
         n['routes'].sort(key=lambda r: -r['traces'])
         n['detour_share'] = round(sum(r['detour_share'] * r['traces'] for r in n['routes']) / n['traces'], 3)
-        n['carriers'] = sorted({d['carrier'] for r in n['routes'] for d in r['detours'] if d['carrier']})
+        n['carriers'] = sorted({d['carrier'] for r in n['routes'] for d in r['detours'] + r['by_carrier'] if d['carrier']})
         out.append(n)
     out.sort(key=lambda n: -n['traces'])
     carrier_names = {c: names.get(c, '') for n in out for c in n['carriers'] if isinstance(c, int)}
